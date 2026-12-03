@@ -11,7 +11,7 @@ class Settings(BaseSettings):
     # JWT Security Configuration
     JWT_SECRET_KEY: str = Field(min_length=32)
     JWT_ALGORITHM: str = "HS256"
-    JWT_ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
+    JWT_ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=15, gt=0)
 
     model_config = SettingsConfigDict(
         env_file=".env",
