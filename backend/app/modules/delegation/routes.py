@@ -20,7 +20,34 @@ router = APIRouter(
     response_model=DelegationResponse,
     status_code=status.HTTP_201_CREATED,
 )
-def create_delegation(data: DelegationCreate):
+def create_delegation(
+    data: DelegationCreate,
+    mission: dict = Depends(get_current_mission),
+):
+    # Vérifier que l'agent authentifié est bien le parent.
+    if mission["sub"] != str(data.parent_agent_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Token agent does not match delegation parent",
+        )
+
+    # Vérifier que la délégation appartient à la mission du token.
+    if mission["mission_id"] != data.mission_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Token does not belong to this mission",
+        )
+
+    # Vérifier les permissions autorisées par le token.
+    token_permissions = set(mission["permissions"])
+    requested_permissions = set(data.delegated_permissions)
+
+    if not requested_permissions.issubset(token_permissions):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Delegated permissions exceed token permissions",
+        )
+
     return delegation_service.create_delegation(data)
 
 
@@ -28,8 +55,14 @@ def create_delegation(data: DelegationCreate):
     "/",
     response_model=list[DelegationResponse],
 )
-def list_delegations():
-    return list(delegation_service.delegations.values())
+def list_delegations(
+    mission: dict = Depends(get_current_mission),
+):
+    return [
+        delegation
+        for delegation in delegation_service.delegations.values()
+        if delegation.mission_id == mission["mission_id"]
+    ]
 
 
 @router.delete(

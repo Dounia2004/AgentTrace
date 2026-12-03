@@ -1319,3 +1319,216 @@ def test_create_delegation_rejects_mission_without_root(setup_delegation):
 
     assert exc.value.status_code == 409
     assert exc.value.detail == "Mission root is not registered"
+
+
+def test_create_delegation_http_without_token_returns_403(
+    setup_delegation, monkeypatch
+):
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+
+    _, service, parent, child = setup_delegation
+
+    monkeypatch.setattr(
+        "backend.app.modules.delegation.routes.delegation_service",
+        service,
+    )
+
+    client = TestClient(app)
+    response = client.post("/delegations/", json={
+        "parent_agent_id": str(parent.id),
+        "child_agent_id": str(child.id),
+        "mission_id": "mission-test-001",
+        "delegated_permissions": ["s3.read"],
+    })
+
+    assert response.status_code == 401
+
+
+def test_create_delegation_http_wrong_parent_returns_403(
+    setup_delegation, monkeypatch
+):
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+
+    _, service, parent, child = setup_delegation
+
+    monkeypatch.setattr(
+        "backend.app.modules.delegation.routes.delegation_service",
+        service,
+    )
+
+    client = TestClient(app)
+    response = client.post(
+        "/delegations/",
+        headers=_auth_headers(parent.id),
+        json={
+            "parent_agent_id": str(child.id),
+            "child_agent_id": str(parent.id),
+            "mission_id": "mission-test-001",
+            "delegated_permissions": ["s3.read"],
+        },
+    )
+
+    assert response.status_code == 403
+
+
+def test_create_delegation_http_wrong_mission_returns_403(
+    setup_delegation, monkeypatch
+):
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+
+    _, service, parent, child = setup_delegation
+
+    monkeypatch.setattr(
+        "backend.app.modules.delegation.routes.delegation_service",
+        service,
+    )
+
+    token = mission_token_service.create_token(
+        agent_id=parent.id,
+        mission_id="another-mission",
+        permissions=["s3.read"],
+    )
+
+    client = TestClient(app)
+    response = client.post(
+        "/delegations/",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "parent_agent_id": str(parent.id),
+            "child_agent_id": str(child.id),
+            "mission_id": "mission-test-001",
+            "delegated_permissions": ["s3.read"],
+        },
+    )
+
+    assert response.status_code == 403
+
+
+def test_create_delegation_http_excess_permissions_returns_403(
+    setup_delegation, monkeypatch
+):
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+
+    _, service, parent, child = setup_delegation
+
+    monkeypatch.setattr(
+        "backend.app.modules.delegation.routes.delegation_service",
+        service,
+    )
+
+    client = TestClient(app)
+    response = client.post(
+        "/delegations/",
+        headers=_auth_headers(parent.id),
+        json={
+            "parent_agent_id": str(parent.id),
+            "child_agent_id": str(child.id),
+            "mission_id": "mission-test-001",
+            "delegated_permissions": ["s3.list"],
+        },
+    )
+
+    assert response.status_code == 403
+
+
+def test_create_delegation_http_authorized_request_returns_201(
+    setup_delegation, monkeypatch
+):
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+
+    _, service, parent, child = setup_delegation
+
+    monkeypatch.setattr(
+        "backend.app.modules.delegation.routes.delegation_service",
+        service,
+    )
+
+    client = TestClient(app)
+    response = client.post(
+        "/delegations/",
+        headers=_auth_headers(parent.id),
+        json={
+            "parent_agent_id": str(parent.id),
+            "child_agent_id": str(child.id),
+            "mission_id": "mission-test-001",
+            "delegated_permissions": ["s3.read"],
+        },
+    )
+
+    assert response.status_code == 201
+    assert response.json()["mission_id"] == "mission-test-001"
+
+
+def test_list_delegations_http_without_token_returns_401(
+    setup_delegation, monkeypatch
+):
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+
+    _, service, _, _ = setup_delegation
+
+    monkeypatch.setattr(
+        "backend.app.modules.delegation.routes.delegation_service",
+        service,
+    )
+
+    client = TestClient(app)
+    response = client.get("/delegations/")
+
+    assert response.status_code == 401
+
+
+def test_list_delegations_http_filters_by_mission(
+    setup_delegation, monkeypatch
+):
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+
+    _, service, parent, child = setup_delegation
+
+    service.create_delegation(
+        DelegationCreate(
+            parent_agent_id=parent.id,
+            child_agent_id=child.id,
+            mission_id="mission-test-001",
+            delegated_permissions=["s3.read"],
+        )
+    )
+
+    other_mission_delegation = DelegationCreate(
+        parent_agent_id=parent.id,
+        child_agent_id=child.id,
+        mission_id="another-mission",
+        delegated_permissions=["s3.read"],
+    )
+
+    # Ajouter une délégation d'une autre mission pour tester le filtrage.
+    from backend.app.modules.delegation.schemas import DelegationResponse
+
+    other_delegation = DelegationResponse(
+        parent_agent_id=other_mission_delegation.parent_agent_id,
+        child_agent_id=other_mission_delegation.child_agent_id,
+        mission_id=other_mission_delegation.mission_id,
+        delegated_permissions=other_mission_delegation.delegated_permissions,
+    )
+    service.delegations[other_delegation.id] = other_delegation
+
+    monkeypatch.setattr(
+        "backend.app.modules.delegation.routes.delegation_service",
+        service,
+    )
+
+    client = TestClient(app)
+    response = client.get(
+        "/delegations/",
+        headers=_auth_headers(parent.id),
+    )
+
+    assert response.status_code == 200
+    assert len(response.json()) == 1
+    assert response.json()[0]["mission_id"] == "mission-test-001"
