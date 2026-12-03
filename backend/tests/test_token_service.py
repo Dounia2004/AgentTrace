@@ -80,3 +80,26 @@ def test_reject_empty_permissions():
             mission_id="mission-test-003",
             permissions=[],
         )
+
+
+def test_reject_invalid_jti():
+    now = datetime.now(timezone.utc)
+
+    payload = {
+        "sub": str(uuid4()),
+        "mission_id": "mission-invalid-jti",
+        "permissions": ["s3.read"],
+        "iss": "agenttrace",
+        "iat": now,
+        "exp": now + timedelta(minutes=15),
+        "jti": "not-a-valid-uuid",
+    }
+
+    token = jwt.encode(
+        payload,
+        settings.JWT_SECRET_KEY,
+        algorithm=settings.JWT_ALGORITHM,
+    )
+
+    with pytest.raises(ValueError):
+        mission_token_service.verify_token(token)

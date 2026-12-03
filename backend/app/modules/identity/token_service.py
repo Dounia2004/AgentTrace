@@ -84,6 +84,11 @@ class MissionTokenService:
         except (ValueError, TypeError):
             raise ValueError("Invalid agent identity claim")
 
+        try:
+            UUID(payload["jti"])
+        except (ValueError, TypeError):
+            raise ValueError("Invalid JWT ID claim")
+
         return payload
 
 
