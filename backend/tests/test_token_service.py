@@ -126,3 +126,48 @@ def test_reject_empty_permissions_claim():
 
     with pytest.raises(ValueError):
         mission_token_service.verify_token(token)
+
+
+def test_reject_future_iat():
+    now = datetime.now(timezone.utc)
+
+    payload = {
+        "sub": str(uuid4()),
+        "mission_id": "mission-future-iat",
+        "permissions": ["s3.read"],
+        "iss": "agenttrace",
+        "iat": now + timedelta(minutes=10),
+        "exp": now + timedelta(minutes=20),
+        "jti": str(uuid4()),
+    }
+
+    token = jwt.encode(
+        payload,
+        settings.JWT_SECRET_KEY,
+        algorithm=settings.JWT_ALGORITHM,
+    )
+
+    with pytest.raises(ValueError):
+        mission_token_service.verify_token(token)
+
+
+def test_reject_expiration_before_issued_at(monkeypatch):
+    now = datetime.now(timezone.utc).timestamp()
+
+    payload = {
+        "sub": str(uuid4()),
+        "mission_id": "mission-invalid-dates",
+        "permissions": ["s3.read"],
+        "iss": "agenttrace",
+        "iat": now + 600,
+        "exp": now + 300,
+        "jti": str(uuid4()),
+    }
+
+    monkeypatch.setattr(
+        "backend.app.modules.identity.token_service.jwt.decode",
+        lambda *args, **kwargs: payload,
+    )
+
+    with pytest.raises(ValueError):
+        mission_token_service.verify_token("simulated-token")
