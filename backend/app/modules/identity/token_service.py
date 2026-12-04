@@ -67,7 +67,18 @@ class MissionTokenService:
         except InvalidTokenError as exc:
             raise ValueError("Invalid or expired mission token") from exc
 
-        if payload["exp"] <= payload["iat"]:
+        iat = payload["iat"]
+        exp = payload["exp"]
+
+        if (
+            isinstance(iat, bool)
+            or not isinstance(iat, (int, float))
+            or isinstance(exp, bool)
+            or not isinstance(exp, (int, float))
+        ):
+            raise ValueError("Invalid token date claims")
+
+        if exp <= iat:
             raise ValueError("Invalid token date claims")
 
         if not isinstance(payload["permissions"], list) or not payload["permissions"]:

@@ -171,3 +171,89 @@ def test_reject_expiration_before_issued_at(monkeypatch):
 
     with pytest.raises(ValueError):
         mission_token_service.verify_token("simulated-token")
+def test_reject_non_numeric_iat(monkeypatch):
+    now = datetime.now(timezone.utc).timestamp()
+
+    payload = {
+        "sub": str(uuid4()),
+        "mission_id": "mission-invalid-iat",
+        "permissions": ["s3.read"],
+        "iss": "agenttrace",
+        "iat": "tomorrow",
+        "exp": now + 900,
+        "jti": str(uuid4()),
+    }
+
+    monkeypatch.setattr(
+        "backend.app.modules.identity.token_service.jwt.decode",
+        lambda *args, **kwargs: payload,
+    )
+
+    with pytest.raises(ValueError):
+        mission_token_service.verify_token("simulated-token")
+
+
+def test_reject_non_numeric_exp(monkeypatch):
+    now = datetime.now(timezone.utc).timestamp()
+
+    payload = {
+        "sub": str(uuid4()),
+        "mission_id": "mission-invalid-exp",
+        "permissions": ["s3.read"],
+        "iss": "agenttrace",
+        "iat": now,
+        "exp": "later",
+        "jti": str(uuid4()),
+    }
+
+    monkeypatch.setattr(
+        "backend.app.modules.identity.token_service.jwt.decode",
+        lambda *args, **kwargs: payload,
+    )
+
+    with pytest.raises(ValueError):
+        mission_token_service.verify_token("simulated-token")
+
+
+def test_reject_boolean_iat(monkeypatch):
+    now = datetime.now(timezone.utc).timestamp()
+
+    payload = {
+        "sub": str(uuid4()),
+        "mission_id": "mission-boolean-iat",
+        "permissions": ["s3.read"],
+        "iss": "agenttrace",
+        "iat": True,
+        "exp": now + 900,
+        "jti": str(uuid4()),
+    }
+
+    monkeypatch.setattr(
+        "backend.app.modules.identity.token_service.jwt.decode",
+        lambda *args, **kwargs: payload,
+    )
+
+    with pytest.raises(ValueError):
+        mission_token_service.verify_token("simulated-token")
+
+
+def test_reject_boolean_exp(monkeypatch):
+    now = datetime.now(timezone.utc).timestamp()
+
+    payload = {
+        "sub": str(uuid4()),
+        "mission_id": "mission-boolean-exp",
+        "permissions": ["s3.read"],
+        "iss": "agenttrace",
+        "iat": now,
+        "exp": False,
+        "jti": str(uuid4()),
+    }
+
+    monkeypatch.setattr(
+        "backend.app.modules.identity.token_service.jwt.decode",
+        lambda *args, **kwargs: payload,
+    )
+
+    with pytest.raises(ValueError):
+        mission_token_service.verify_token("simulated-token")
