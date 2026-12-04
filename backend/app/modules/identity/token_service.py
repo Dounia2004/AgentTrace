@@ -67,7 +67,7 @@ class MissionTokenService:
         except InvalidTokenError as exc:
             raise ValueError("Invalid or expired mission token") from exc
 
-        if not isinstance(payload["permissions"], list):
+        if not isinstance(payload["permissions"], list) or not payload["permissions"]:
             raise ValueError("Invalid permissions claim")
 
         if not all(
