@@ -4,6 +4,7 @@ from backend.app.api.routes import router
 from backend.app.core.config import settings
 from backend.app.modules.identity.routes import router as identity_router
 from backend.app.modules.delegation.routes import router as delegation_router
+from backend.app.modules.token_exchange.routes import router as token_exchange_router
 
 app = FastAPI(
     title=settings.PROJECT_NAME + " API",
@@ -15,3 +16,5 @@ app = FastAPI(
 app.include_router(router)
 app.include_router(identity_router)
 app.include_router(delegation_router)
+
+app.include_router(token_exchange_router)

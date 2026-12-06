@@ -12,6 +12,7 @@ from backend.app.modules.delegation.service import DelegationService
 
 
 def _auth_headers(agent_id):
+
     token = mission_token_service.create_token(
         agent_id=agent_id,
         mission_id="mission-test-001",
@@ -51,6 +52,10 @@ def setup_delegation(monkeypatch):
     )
 
     service = DelegationService()
+    monkeypatch.setattr(
+        "backend.app.core.security.delegation_service",
+        service,
+    )
     service.register_mission_root(
         mission_id="mission-test-001",
         agent_id=parent.id,
@@ -1386,6 +1391,8 @@ def test_create_delegation_http_wrong_mission_returns_403(
         service,
     )
 
+    service.register_mission_root("another-mission", parent.id)
+
     token = mission_token_service.create_token(
         agent_id=parent.id,
         mission_id="another-mission",
@@ -1532,3 +1539,235 @@ def test_list_delegations_http_filters_by_mission(
     assert response.status_code == 200
     assert len(response.json()) == 1
     assert response.json()[0]["mission_id"] == "mission-test-001"
+
+
+def test_revoke_delegation_from_another_mission_returns_403(
+    setup_delegation,
+    monkeypatch,
+):
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+
+    _, service, parent, child = setup_delegation
+
+    delegation = service.create_delegation(
+        DelegationCreate(
+            parent_agent_id=parent.id,
+            child_agent_id=child.id,
+            mission_id="mission-test-001",
+            delegated_permissions=["s3.read"],
+        )
+    )
+
+    monkeypatch.setattr(
+        "backend.app.modules.delegation.routes.delegation_service",
+        service,
+    )
+
+    service.register_mission_root("mission-B", parent.id)
+
+    token = mission_token_service.create_token(
+        agent_id=parent.id,
+        mission_id="mission-B",
+        permissions=["s3.read"],
+    )
+
+    client = TestClient(app)
+
+    response = client.delete(
+        f"/delegations/{delegation.id}",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == (
+        "Token does not belong to this delegation mission"
+    )
+
+    assert delegation.is_active is True
+
+
+def test_delegation_create_accepts_none_expiration(setup_delegation):
+    _, _, parent, child = setup_delegation
+
+    delegation = DelegationCreate(
+        parent_agent_id=parent.id,
+        child_agent_id=child.id,
+        mission_id="mission-test-001",
+        delegated_permissions=["s3.read"],
+        expires_at=None,
+    )
+
+    assert delegation.expires_at is None
+
+
+def test_delegation_create_rejects_naive_expiration(setup_delegation):
+    from pydantic import ValidationError
+
+    _, _, parent, child = setup_delegation
+
+    with pytest.raises(
+        ValidationError,
+        match="Expiration date must include a timezone",
+    ):
+        DelegationCreate(
+            parent_agent_id=parent.id,
+            child_agent_id=child.id,
+            mission_id="mission-test-001",
+            delegated_permissions=["s3.read"],
+            expires_at=datetime.now(),
+        )
+
+
+def test_delegation_create_rejects_past_expiration(setup_delegation):
+    from pydantic import ValidationError
+
+    _, _, parent, child = setup_delegation
+
+    with pytest.raises(
+        ValidationError,
+        match="Expiration date must be in the future",
+    ):
+        DelegationCreate(
+            parent_agent_id=parent.id,
+            child_agent_id=child.id,
+            mission_id="mission-test-001",
+            delegated_permissions=["s3.read"],
+            expires_at=datetime.now(timezone.utc) - timedelta(hours=1),
+        )
+
+
+def test_delegation_response_rejects_naive_expiration(setup_delegation):
+    from pydantic import ValidationError
+    from backend.app.modules.delegation.schemas import DelegationResponse
+
+    _, _, parent, child = setup_delegation
+
+    with pytest.raises(
+        ValidationError,
+        match="Expiration date must include a timezone",
+    ):
+        DelegationResponse(
+            parent_agent_id=parent.id,
+            child_agent_id=child.id,
+            mission_id="mission-test-001",
+            delegated_permissions=["s3.read"],
+            expires_at=datetime.now(),
+        )
+
+
+def test_register_mission_root_rejects_empty_mission_id(setup_delegation):
+    from fastapi import HTTPException
+
+    _, service, parent, _ = setup_delegation
+
+    with pytest.raises(HTTPException) as exc_info:
+        service.register_mission_root("   ", parent.id)
+
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail == "Mission ID cannot be empty"
+
+
+def test_register_mission_root_rejects_unknown_agent(setup_delegation):
+    from fastapi import HTTPException
+    from uuid import uuid4
+
+    _, service, _, _ = setup_delegation
+
+    with pytest.raises(HTTPException) as exc_info:
+        service.register_mission_root("mission-unknown", uuid4())
+
+    assert exc_info.value.status_code == 404
+    assert exc_info.value.detail == "Agent not found"
+
+
+def test_register_mission_root_rejects_inactive_agent(setup_delegation):
+    from fastapi import HTTPException
+
+    registry, service, _, _ = setup_delegation
+    inactive_agent = registry.create_agent(
+        AgentCreate(
+            name="Inactive Agent",
+            owner="Security Team",
+            allowed_tools=["s3.read"],
+        )
+    )
+    inactive_agent.is_active = False
+
+    with pytest.raises(HTTPException) as exc_info:
+        service.register_mission_root("mission-inactive", inactive_agent.id)
+
+    assert exc_info.value.status_code == 403
+    assert exc_info.value.detail == "Inactive agents cannot be mission roots"
+
+
+def test_register_mission_root_rejects_different_existing_root(
+    setup_delegation,
+):
+    from fastapi import HTTPException
+
+    _, service, parent, child = setup_delegation
+
+    with pytest.raises(HTTPException) as exc_info:
+        service.register_mission_root("mission-test-001", child.id)
+
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.detail == (
+        "A root agent is already registered for this mission"
+    )
+
+    assert service.mission_roots["mission-test-001"] == parent.id
+
+
+def test_path_exists_handles_already_visited_agent(setup_delegation):
+    from uuid import uuid4
+    from backend.app.modules.delegation.schemas import DelegationResponse
+
+    _, service, parent, child = setup_delegation
+
+    first = DelegationResponse(
+        parent_agent_id=parent.id,
+        child_agent_id=child.id,
+        mission_id="mission-test-001",
+        delegated_permissions=["s3.read"],
+    )
+
+    second = DelegationResponse(
+        parent_agent_id=child.id,
+        child_agent_id=parent.id,
+        mission_id="mission-test-001",
+        delegated_permissions=["s3.read"],
+    )
+
+    service.delegations[first.id] = first
+    service.delegations[second.id] = second
+
+    result = service._path_exists(
+        parent.id,
+        uuid4(),
+        "mission-test-001",
+    )
+
+    assert result is False
+
+
+def test_security_rejects_wrong_mission_root(setup_delegation, monkeypatch):
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+
+    _, service, parent, child = setup_delegation
+
+    token = mission_token_service.create_token(
+        agent_id=child.id,
+        mission_id="mission-test-001",
+        permissions=["s3.read"],
+    )
+
+    client = TestClient(app)
+    response = client.get(
+        "/delegations/",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Invalid mission actor chain"

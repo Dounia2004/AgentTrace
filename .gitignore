@@ -22,3 +22,5 @@ Thumbs.db
 
 # Generated data
 data/generated/
+
+.coverage

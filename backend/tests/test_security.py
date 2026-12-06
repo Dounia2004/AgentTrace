@@ -1,0 +1,280 @@
+from uuid import uuid4
+
+import pytest
+from fastapi import HTTPException
+from fastapi.security import HTTPAuthorizationCredentials
+
+from backend.app.core.security import get_current_mission
+from backend.app.modules.identity.schemas import AgentCreate
+from backend.app.modules.identity.service import AgentRegistry
+
+
+def make_payload(agent_id):
+    return {
+        "iss": "agenttrace-idp",
+        "sub": "user:local-dev",
+        "act": {"sub": f"agent:{agent_id}"},
+        "mission_id": "mission-001",
+        "scope": ["search_logs"],
+        "constraints": {
+            "resources": [],
+            "actions": [],
+            "max_depth": 3,
+        },
+    }
+
+
+def make_credentials():
+    return HTTPAuthorizationCredentials(
+        scheme="Bearer",
+        credentials="valid-token",
+    )
+
+
+def test_invalid_token_returns_401(monkeypatch):
+    monkeypatch.setattr(
+        "backend.app.core.security.mission_token_service.verify_token",
+        lambda token: (_ for _ in ()).throw(ValueError("Invalid token")),
+    )
+
+    credentials = HTTPAuthorizationCredentials(
+        scheme="Bearer",
+        credentials="invalid-token",
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        get_current_mission(credentials)
+
+    assert exc.value.status_code == 401
+    assert exc.value.detail == "Invalid or expired mission token"
+
+
+def test_unknown_agent_returns_403(monkeypatch):
+    registry = AgentRegistry()
+    agent_id = uuid4()
+
+    monkeypatch.setattr(
+        "backend.app.core.security.agent_registry",
+        registry,
+    )
+
+    monkeypatch.setattr(
+        "backend.app.core.security.mission_token_service.verify_token",
+        lambda token: make_payload(agent_id),
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        get_current_mission(make_credentials())
+
+    assert exc.value.status_code == 403
+    assert exc.value.detail == "Unknown or inactive agent"
+
+
+def test_inactive_agent_returns_403(monkeypatch):
+    registry = AgentRegistry()
+
+    agent = registry.create_agent(
+        AgentCreate(
+            name="Inactive Agent",
+            owner="Security Team",
+            allowed_tools=["search_logs"],
+        )
+    )
+    agent.is_active = False
+
+    monkeypatch.setattr(
+        "backend.app.core.security.agent_registry",
+        registry,
+    )
+
+    monkeypatch.setattr(
+        "backend.app.core.security.mission_token_service.verify_token",
+        lambda token: make_payload(agent.id),
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        get_current_mission(make_credentials())
+
+    assert exc.value.status_code == 403
+    assert exc.value.detail == "Unknown or inactive agent"
+
+
+def test_active_agent_returns_payload(monkeypatch):
+    registry = AgentRegistry()
+
+    agent = registry.create_agent(
+        AgentCreate(
+            name="Active Agent",
+            owner="Security Team",
+            allowed_tools=["search_logs"],
+        )
+    )
+
+    payload = make_payload(agent.id)
+    monkeypatch.setattr(
+        "backend.app.core.security.delegation_service.mission_roots",
+        {"mission-001": agent.id},
+    )
+
+    monkeypatch.setattr(
+        "backend.app.core.security.agent_registry",
+        registry,
+    )
+
+    monkeypatch.setattr(
+        "backend.app.core.security.mission_token_service.verify_token",
+        lambda token: payload,
+    )
+
+    result = get_current_mission(make_credentials())
+
+    assert result == payload
+
+
+def test_revoked_delegation_rejects_child_token(monkeypatch):
+    from backend.app.modules.delegation.schemas import DelegationCreate
+    from backend.app.modules.delegation.service import DelegationService
+
+    registry = AgentRegistry()
+    parent = registry.create_agent(
+        AgentCreate(
+            name="Parent",
+            owner="Security Team",
+            allowed_tools=["search_logs"],
+        )
+    )
+    child = registry.create_agent(
+        AgentCreate(
+            name="Child",
+            owner="Security Team",
+            allowed_tools=["search_logs"],
+        )
+    )
+
+    service = DelegationService()
+    monkeypatch.setattr("backend.app.modules.delegation.service.agent_registry", registry)
+    mission_id = "mission-001"
+    service.register_mission_root(mission_id, parent.id)
+
+    delegation = service.create_delegation(
+        DelegationCreate(
+            parent_agent_id=parent.id,
+            child_agent_id=child.id,
+            mission_id=mission_id,
+            delegated_permissions=["search_logs"],
+        )
+    )
+
+    service.revoke_delegation(delegation.id, parent.id)
+
+    payload = make_payload(child.id)
+    payload["act"]["act"] = {"sub": f"agent:{parent.id}"}
+
+    monkeypatch.setattr(
+        "backend.app.core.security.agent_registry", registry
+    )
+    monkeypatch.setattr(
+        "backend.app.core.security.delegation_service", service
+    )
+    monkeypatch.setattr(
+        "backend.app.core.security.mission_token_service.verify_token",
+        lambda token: payload,
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        get_current_mission(make_credentials())
+
+    assert exc.value.status_code == 403
+    assert exc.value.detail == "Invalid or revoked delegation chain"
+
+
+def test_inactive_parent_rejects_child_token(monkeypatch):
+    from backend.app.modules.delegation.schemas import DelegationCreate
+    from backend.app.modules.delegation.service import DelegationService
+
+    registry = AgentRegistry()
+    parent = registry.create_agent(
+        AgentCreate(
+            name="Parent",
+            owner="Security Team",
+            allowed_tools=["search_logs"],
+        )
+    )
+    child = registry.create_agent(
+        AgentCreate(
+            name="Child",
+            owner="Security Team",
+            allowed_tools=["search_logs"],
+        )
+    )
+
+    service = DelegationService()
+    monkeypatch.setattr(
+        "backend.app.modules.delegation.service.agent_registry",
+        registry,
+    )
+
+    service.register_mission_root("mission-001", parent.id)
+    service.create_delegation(
+        DelegationCreate(
+            parent_agent_id=parent.id,
+            child_agent_id=child.id,
+            mission_id="mission-001",
+            delegated_permissions=["search_logs"],
+        )
+    )
+
+    parent.is_active = False
+
+    payload = make_payload(child.id)
+    payload["act"]["act"] = {"sub": f"agent:{parent.id}"}
+
+    monkeypatch.setattr(
+        "backend.app.core.security.agent_registry", registry
+    )
+    monkeypatch.setattr(
+        "backend.app.core.security.delegation_service", service
+    )
+    monkeypatch.setattr(
+        "backend.app.core.security.mission_token_service.verify_token",
+        lambda token: payload,
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        get_current_mission(make_credentials())
+
+    assert exc.value.status_code == 403
+    assert exc.value.detail == "Unknown or inactive agent"
+
+
+def test_invalid_actor_identity_returns_401(monkeypatch):
+    payload = make_payload(uuid4())
+    payload["act"]["sub"] = "invalid-agent-format"
+
+    monkeypatch.setattr(
+        "backend.app.core.security.mission_token_service.verify_token",
+        lambda token: payload,
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        get_current_mission(make_credentials())
+
+    assert exc.value.status_code == 401
+    assert exc.value.detail == "Invalid or expired mission token"
+
+
+def test_duplicate_actor_chain_returns_401(monkeypatch):
+    agent_id = uuid4()
+    payload = make_payload(agent_id)
+    payload["act"]["act"] = {"sub": f"agent:{agent_id}"}
+
+    monkeypatch.setattr(
+        "backend.app.core.security.mission_token_service.verify_token",
+        lambda token: payload,
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        get_current_mission(make_credentials())
+
+    assert exc.value.status_code == 401
+    assert exc.value.detail == "Invalid or expired mission token"

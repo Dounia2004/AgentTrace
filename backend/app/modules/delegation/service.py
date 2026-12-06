@@ -287,12 +287,6 @@ class DelegationService:
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Permission escalation detected: {sorted(unauthorized)}",
             )
-                # Vérifier que la mission possède une racine enregistrée.
-        if data.mission_id not in self.mission_roots:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Mission root is not registered",
-            )
         # 5. Vérifier les capacités de l'enfant.
         if not requested_permissions.issubset(set(child.allowed_tools)):
             raise HTTPException(

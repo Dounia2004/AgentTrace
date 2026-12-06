@@ -9,10 +9,17 @@ from backend.app.modules.delegation.schemas import (
 )
 from backend.app.modules.delegation.service import delegation_service
 
+
 router = APIRouter(
     prefix="/delegations",
     tags=["Delegation Tracking"],
 )
+
+
+def get_current_agent_id(mission: dict) -> UUID:
+    """Extrait l'identifiant de l'agent depuis le claim act du JWT."""
+    actor_subject = mission["act"]["sub"]
+    return UUID(actor_subject.removeprefix("agent:"))
 
 
 @router.post(
@@ -25,7 +32,7 @@ def create_delegation(
     mission: dict = Depends(get_current_mission),
 ):
     # Vérifier que l'agent authentifié est bien le parent.
-    if mission["sub"] != str(data.parent_agent_id):
+    if get_current_agent_id(mission) != data.parent_agent_id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Token agent does not match delegation parent",
@@ -39,7 +46,7 @@ def create_delegation(
         )
 
     # Vérifier les permissions autorisées par le token.
-    token_permissions = set(mission["permissions"])
+    token_permissions = set(mission["scope"])
     requested_permissions = set(data.delegated_permissions)
 
     if not requested_permissions.issubset(token_permissions):
@@ -81,7 +88,7 @@ def revoke_delegation(
             detail="Token does not belong to this delegation mission",
         )
 
-    actor_id = UUID(mission["sub"])
+    actor_id = get_current_agent_id(mission)
 
     return delegation_service.revoke_delegation(
         delegation_id=delegation_id,
