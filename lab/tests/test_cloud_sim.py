@@ -92,7 +92,7 @@ def test_failed_read_generates_audit_event():
 
     assert context["accessStatus"] == "FAILURE"
     assert context["accessedResource"] == "inexistant.txt"
-    assert "does not exist" in context["errorMessage"]
+    assert context["errorMessage"] == "Resource access failed: ResourceNotFoundError"
 
 
 def test_audit_event_does_not_contain_resource_content():
@@ -114,3 +114,27 @@ def test_clear_audit_events():
 
     simulator.clear_audit_events()
     assert simulator.audit_events == []
+
+
+def test_audit_event_never_contains_confidential_content_after_failed_access():
+    simulator = LocalResourceSimulator()
+
+    with pytest.raises(ResourceNotFoundError):
+        read_resource(simulator, "inexistant.txt")
+
+    audit_content = str(simulator.audit_events)
+
+    assert "Document confidentiel : données réservées." not in audit_content
+    assert "Rapport public : informations générales." not in audit_content
+
+
+def test_audit_events_do_not_expose_custom_resource_content():
+    secret = "SECRET_DATA_12345"
+    simulator = LocalResourceSimulator(
+        resources={"secret.txt": secret}
+    )
+
+    content = read_resource(simulator, "secret.txt")
+
+    assert content == secret
+    assert secret not in str(simulator.audit_events)

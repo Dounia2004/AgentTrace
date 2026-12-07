@@ -73,7 +73,10 @@ class LocalResourceSimulator:
                     accessed_resource=audit_resource,
                     success=False,
                     scenario_id=scenario_id,
-                    error_message=str(exc),
+                    error_message=(
+                        "Resource access failed: "
+                        + type(exc).__name__
+                    ),
                 )
             )
             raise
