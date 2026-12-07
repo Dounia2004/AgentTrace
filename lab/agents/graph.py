@@ -9,7 +9,11 @@ from lab.mcp_tools.server import mcp
 class AgentState(TypedDict, total=False):
     action: str
     resource_name: str
+    requested_resource: str
+    scenario_id: str
     selected_agent: str
+    agent_id: str
+    mission_id: str
     result: Any
     error: str
 
@@ -60,7 +64,28 @@ async def resource_agent(state: AgentState) -> dict:
         async with create_connected_server_and_client_session(mcp) as client:
             await client.initialize()
 
-            response = await client.call_tool(action, arguments)
+            agent_id = state.get("agent_id", "agent:resource_agent")
+            mission_id = state.get("mission_id", "mission-local")
+
+            metadata = {
+                "agent_id": agent_id,
+                "mission_id": mission_id,
+            }
+
+            if action == "read_resource":
+                metadata["requested_resource"] = state.get(
+                    "requested_resource",
+                    state.get("resource_name", ""),
+                )
+
+            if state.get("scenario_id"):
+                metadata["scenario_id"] = state["scenario_id"]
+
+            response = await client.call_tool(
+                action,
+                arguments,
+                meta=metadata,
+            )
 
             if response.isError:
                 return {

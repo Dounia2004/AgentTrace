@@ -1,4 +1,4 @@
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.fastmcp.server import Settings
 
 from lab.cloud_sim.resources import resource_simulator
@@ -17,16 +17,50 @@ mcp = FastMCP(
 )
 
 
+def get_agent_context(ctx: Context) -> tuple[str, str]:
+    """Extract the synthetic agent and mission context from MCP metadata."""
+    meta = ctx.request_context.meta
+
+    if meta is None:
+        raise ValueError("Agent and mission metadata are required.")
+
+    agent_id = getattr(meta, "agent_id", None)
+    mission_id = getattr(meta, "mission_id", None)
+
+    if (
+        not isinstance(agent_id, str)
+        or not agent_id.strip()
+        or not isinstance(mission_id, str)
+        or not mission_id.strip()
+    ):
+        raise ValueError("Valid agent_id and mission_id metadata are required.")
+
+    return agent_id, mission_id
+
+
 @mcp.tool()
-def list_resources() -> list[str]:
+def list_resources(ctx: Context) -> list[str]:
     """List all available simulated resources."""
+    get_agent_context(ctx)
     return resource_simulator.list_resources()
 
 
 @mcp.tool()
-def read_resource(resource_name: str) -> dict[str, str]:
-    """Read the content of a simulated resource."""
-    content = resource_simulator.read_resource(resource_name)
+def read_resource(resource_name: str, ctx: Context) -> dict[str, str]:
+    """Read a resource and generate its audit event."""
+    agent_id, mission_id = get_agent_context(ctx)
+    meta = ctx.request_context.meta
+
+    requested_resource = getattr(meta, "requested_resource", resource_name)
+    scenario_id = getattr(meta, "scenario_id", None)
+
+    content = resource_simulator.read_resource(
+        resource_name,
+        agent_id=agent_id,
+        mission_id=mission_id,
+        requested_resource=requested_resource,
+        scenario_id=scenario_id,
+    )
 
     return {
         "resource": resource_name,
