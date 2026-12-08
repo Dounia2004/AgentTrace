@@ -242,3 +242,102 @@ def test_forensic_evidence_reconstructs_agent_chain():
         ]
 
     asyncio.run(run_test())
+
+
+def test_ef11_correlates_cloudtrail_with_complete_agent_hierarchy():
+    from lab.agents.graph import run_agent_graph
+    from lab.cloud_sim.resources import resource_simulator
+    from lab.observability.correlation import correlate_mission_evidence
+    from lab.observability.tracing import trace_recorder
+
+    async def run_test():
+        trace_recorder.clear()
+        resource_simulator.clear_audit_events()
+
+        mission_id = "mission-ef11-integration"
+
+        result = await run_agent_graph({
+            "action": "read_resource",
+            "resource_name": "rapport_public.txt",
+            "agent_id": "agent:resource_agent",
+            "mission_id": mission_id,
+            "scenario_id": "EF11-INTEGRATION",
+        })
+
+        assert result["error"] == ""
+
+        evidence = correlate_mission_evidence(
+            trace_recorder.get_finished_spans(),
+            resource_simulator.audit_events,
+            mission_id,
+        )
+
+        # Les deux agents doivent être présents dans la même trace.
+        assert evidence["agent_chains"] == [
+            ["agent:main_agent", "agent:resource_agent"]
+        ]
+
+        # L'événement CloudTrail doit être associé à la trace enfant.
+        assert len(evidence["correlations"]) == 1
+
+        correlation = evidence["correlations"][0]
+
+        assert correlation["agent_id"] == "agent:resource_agent"
+        assert correlation["access_status"] == "SUCCESS"
+        assert correlation["event_id"] == evidence["events"][0]["eventID"]
+
+        # L'identité de l'agent doit être cohérente dans les deux preuves.
+        event_agent = evidence["events"][0]["userIdentity"]["principalId"]
+        assert event_agent == correlation["agent_id"]
+
+        # La corrélation doit concerner exactement la mission demandée.
+        assert evidence["mission_id"] == mission_id
+
+    asyncio.run(run_test())
+
+
+def test_ef11_correlates_failed_cloudtrail_access_with_agent():
+    from lab.agents.graph import run_agent_graph
+    from lab.cloud_sim.resources import resource_simulator
+    from lab.observability.correlation import correlate_mission_evidence
+    from lab.observability.tracing import trace_recorder
+
+    async def run_test():
+        trace_recorder.clear()
+        resource_simulator.clear_audit_events()
+
+        mission_id = "mission-ef11-failed-access"
+
+        result = await run_agent_graph({
+            "action": "read_resource",
+            "resource_name": "resource_inexistante.txt",
+            "agent_id": "agent:resource_agent",
+            "mission_id": mission_id,
+            "scenario_id": "EF11-FAILED-ACCESS",
+        })
+
+        assert result["error"]
+
+        evidence = correlate_mission_evidence(
+            trace_recorder.get_finished_spans(),
+            resource_simulator.audit_events,
+            mission_id,
+        )
+
+        assert len(evidence["correlations"]) == 1
+
+        correlation = evidence["correlations"][0]
+
+        assert correlation["agent_id"] == "agent:resource_agent"
+        assert correlation["access_status"] == "FAILURE"
+        assert correlation["event"]["additionalEventData"][
+            "AgentTrace"
+        ]["errorMessage"] == (
+            "Resource access failed: ResourceNotFoundError"
+        )
+
+        assert evidence["agent_chains"] == [
+            ["agent:main_agent", "agent:resource_agent"]
+        ]
+
+    asyncio.run(run_test())
