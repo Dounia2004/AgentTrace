@@ -1,4 +1,5 @@
 from typing import Any
+from uuid import UUID
 
 
 def _reconstruct_agent_chains(spans: list[Any]) -> list[list[str]]:
@@ -60,12 +61,47 @@ def _reconstruct_agent_chains(spans: list[Any]) -> list[list[str]]:
     return chains
 
 
+def _verify_agent_chains(
+    chains: list[list[str]],
+    delegation_graph: Any,
+) -> tuple[list[list[str]], list[list[str]]]:
+    """Verify observed agent chains against a mission delegation graph."""
+
+    verified = []
+    unverified = []
+
+    for chain in chains:
+        try:
+            agent_ids = [UUID(agent_id) for agent_id in chain]
+        except (ValueError, TypeError, AttributeError):
+            unverified.append(chain)
+            continue
+
+        nodes_exist = all(
+            delegation_graph.has_node(agent_id)
+            for agent_id in agent_ids
+        )
+
+        edges_exist = all(
+            delegation_graph.has_edge(parent_id, child_id)
+            for parent_id, child_id in zip(agent_ids, agent_ids[1:])
+        )
+
+        if nodes_exist and edges_exist:
+            verified.append(chain)
+        else:
+            unverified.append(chain)
+
+    return verified, unverified
+
+
 def correlate_mission_evidence(
     spans: list[Any],
     events: list[dict[str, Any]],
     mission_id: str,
+    delegation_graph: Any | None = None,
 ) -> dict[str, Any]:
-    """Correlate OpenTelemetry spans and CloudTrail events for one mission."""
+    """Correlate mission traces, CloudTrail events and delegation evidence."""
 
     if not isinstance(mission_id, str) or not mission_id.strip():
         raise ValueError("mission_id must not be empty.")
@@ -122,10 +158,24 @@ def correlate_mission_evidence(
             "event": event,
         })
 
+    agent_chains = _reconstruct_agent_chains(mission_spans)
+
+    verified_agent_chains = []
+    unverified_agent_chains = []
+
+    if delegation_graph is not None:
+        (
+            verified_agent_chains,
+            unverified_agent_chains,
+        ) = _verify_agent_chains(agent_chains, delegation_graph)
+
     return {
         "mission_id": mission_id,
         "spans": mission_spans,
         "events": mission_events,
         "correlations": correlations,
-        "agent_chains": _reconstruct_agent_chains(mission_spans),
+        "agent_chains": agent_chains,
+        "delegation_validation_performed": delegation_graph is not None,
+        "verified_agent_chains": verified_agent_chains,
+        "unverified_agent_chains": unverified_agent_chains,
     }

@@ -341,3 +341,161 @@ def test_ef11_correlates_failed_cloudtrail_access_with_agent():
         ]
 
     asyncio.run(run_test())
+
+
+def test_ef11_verifies_trace_chain_against_real_delegation_graph(monkeypatch):
+    from backend.app.modules.identity.schemas import AgentCreate
+    from backend.app.modules.identity.service import AgentRegistry
+    from backend.app.modules.delegation.schemas import DelegationCreate
+    from backend.app.modules.delegation.service import DelegationService
+    from lab.agents.graph import run_agent_graph
+    from lab.cloud_sim.resources import resource_simulator
+    from lab.observability.correlation import correlate_mission_evidence
+    from lab.observability.tracing import trace_recorder
+
+    registry = AgentRegistry()
+    monkeypatch.setattr(
+        "backend.app.modules.delegation.service.agent_registry",
+        registry,
+    )
+
+    delegation_service = DelegationService()
+
+    parent = registry.create_agent(
+        AgentCreate(
+            name="Forensic Parent",
+            owner="Security Team",
+            allowed_tools=["s3.read"],
+        )
+    )
+    child = registry.create_agent(
+        AgentCreate(
+            name="Forensic Child",
+            owner="Security Team",
+            allowed_tools=["s3.read"],
+        )
+    )
+
+    mission_id = "mission-ef11-real-delegation"
+    delegation_service.register_mission_root(mission_id, parent.id)
+    delegation_service.create_delegation(
+        DelegationCreate(
+            parent_agent_id=parent.id,
+            child_agent_id=child.id,
+            mission_id=mission_id,
+            delegated_permissions=["s3.read"],
+        )
+    )
+
+    trace_recorder.clear()
+    resource_simulator.clear_audit_events()
+
+    async def run_test():
+        result = await run_agent_graph({
+            "action": "read_resource",
+            "resource_name": "rapport_public.txt",
+            "main_agent_id": str(parent.id),
+            "agent_id": str(child.id),
+            "mission_id": mission_id,
+            "scenario_id": "EF11-REAL-DELEGATION",
+        })
+
+        assert result["error"] == ""
+
+        evidence = correlate_mission_evidence(
+            trace_recorder.get_finished_spans(),
+            resource_simulator.audit_events,
+            mission_id,
+            delegation_graph=delegation_service.get_delegation_graph(
+                mission_id
+            ),
+        )
+
+        expected_chain = [str(parent.id), str(child.id)]
+
+        assert evidence["agent_chains"] == [expected_chain]
+        assert evidence["verified_agent_chains"] == [expected_chain]
+        assert evidence["unverified_agent_chains"] == []
+
+    asyncio.run(run_test())
+
+
+def test_ef11_rejects_trace_chain_absent_from_delegation_graph(monkeypatch):
+    import networkx as nx
+
+    from backend.app.modules.identity.schemas import AgentCreate
+    from backend.app.modules.identity.service import AgentRegistry
+    from backend.app.modules.delegation.schemas import DelegationCreate
+    from backend.app.modules.delegation.service import DelegationService
+    from lab.agents.graph import run_agent_graph
+    from lab.cloud_sim.resources import resource_simulator
+    from lab.observability.correlation import correlate_mission_evidence
+    from lab.observability.tracing import trace_recorder
+
+    registry = AgentRegistry()
+    monkeypatch.setattr(
+        "backend.app.modules.delegation.service.agent_registry",
+        registry,
+    )
+
+    delegation_service = DelegationService()
+
+    parent = registry.create_agent(
+        AgentCreate(
+            name="Unlinked Parent",
+            owner="Security Team",
+            allowed_tools=["s3.read"],
+        )
+    )
+    child = registry.create_agent(
+        AgentCreate(
+            name="Unlinked Child",
+            owner="Security Team",
+            allowed_tools=["s3.read"],
+        )
+    )
+
+    mission_id = "mission-ef11-unlinked-agents"
+    delegation_service.register_mission_root(mission_id, parent.id)
+    delegation_service.create_delegation(
+        DelegationCreate(
+            parent_agent_id=parent.id,
+            child_agent_id=child.id,
+            mission_id=mission_id,
+            delegated_permissions=["s3.read"],
+        )
+    )
+
+    trace_recorder.clear()
+    resource_simulator.clear_audit_events()
+
+    async def run_test():
+        result = await run_agent_graph({
+            "action": "read_resource",
+            "resource_name": "rapport_public.txt",
+            "main_agent_id": str(parent.id),
+            "agent_id": str(child.id),
+            "mission_id": mission_id,
+            "scenario_id": "EF11-UNLINKED-AGENTS",
+        })
+
+        assert result["error"] == ""
+
+        graph_without_delegation = nx.DiGraph()
+        graph_without_delegation.add_node(parent.id)
+        graph_without_delegation.add_node(child.id)
+
+        evidence = correlate_mission_evidence(
+            trace_recorder.get_finished_spans(),
+            resource_simulator.audit_events,
+            mission_id,
+            delegation_graph=graph_without_delegation,
+        )
+
+        expected_chain = [str(parent.id), str(child.id)]
+
+        assert evidence["agent_chains"] == [expected_chain]
+        assert evidence["verified_agent_chains"] == []
+        assert evidence["unverified_agent_chains"] == [expected_chain]
+
+    asyncio.run(run_test())

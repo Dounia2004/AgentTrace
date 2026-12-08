@@ -14,6 +14,7 @@ class AgentState(TypedDict, total=False):
     scenario_id: str
     selected_agent: str
     agent_id: str
+    main_agent_id: str
     mission_id: str
     result: Any
     error: str
@@ -158,7 +159,7 @@ async def run_agent_graph(state: AgentState) -> dict:
     with trace_recorder.start_span(
         "agent.main.execute",
         mission_id=mission_id,
-        agent_id="agent:main_agent",
+        agent_id=state.get("main_agent_id", "agent:main_agent"),
         scenario_id=scenario_id,
     ):
         return await agent_graph.ainvoke(state)
