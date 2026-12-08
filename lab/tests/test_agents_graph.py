@@ -164,3 +164,81 @@ def test_graph_reconstructs_mission_evidence():
         ] == "FORENSIC-TEST"
 
     asyncio.run(run_test())
+
+
+def test_graph_records_parent_child_trace_hierarchy():
+    from lab.observability.tracing import trace_recorder
+    from lab.agents.graph import run_agent_graph
+
+    async def run_test():
+        trace_recorder.clear()
+
+        result = await run_agent_graph({
+            "action": "read_resource",
+            "resource_name": "rapport_public.txt",
+            "agent_id": "agent:resource_agent",
+            "mission_id": "mission-hierarchy-test",
+            "scenario_id": "HIERARCHY-TEST",
+        })
+
+        assert result["error"] == ""
+
+        spans = [
+            span
+            for span in trace_recorder.get_finished_spans()
+            if span.attributes.get("mission.id") == "mission-hierarchy-test"
+        ]
+
+        assert len(spans) == 2
+
+        parent = next(
+            span for span in spans
+            if span.name == "agent.main.execute"
+        )
+
+        child = next(
+            span for span in spans
+            if span.name == "agent.resource.execute"
+        )
+
+        assert parent.attributes["agent.id"] == "agent:main_agent"
+        assert child.attributes["agent.id"] == "agent:resource_agent"
+        assert child.parent.span_id == parent.get_span_context().span_id
+        assert child.get_span_context().trace_id == parent.get_span_context().trace_id
+
+    asyncio.run(run_test())
+
+
+def test_forensic_evidence_reconstructs_agent_chain():
+    from lab.agents.graph import run_agent_graph
+    from lab.cloud_sim.resources import resource_simulator
+    from lab.observability.correlation import correlate_mission_evidence
+    from lab.observability.tracing import trace_recorder
+
+    async def run_test():
+        trace_recorder.clear()
+        resource_simulator.clear_audit_events()
+
+        mission_id = "mission-agent-chain-test"
+
+        result = await run_agent_graph({
+            "action": "read_resource",
+            "resource_name": "rapport_public.txt",
+            "agent_id": "agent:resource_agent",
+            "mission_id": mission_id,
+            "scenario_id": "AGENT-CHAIN-TEST",
+        })
+
+        assert result["error"] == ""
+
+        evidence = correlate_mission_evidence(
+            trace_recorder.get_finished_spans(),
+            resource_simulator.audit_events,
+            mission_id,
+        )
+
+        assert evidence["agent_chains"] == [
+            ["agent:main_agent", "agent:resource_agent"]
+        ]
+
+    asyncio.run(run_test())

@@ -1,6 +1,6 @@
 from typing import Any
 
-from lab.agents.graph import agent_graph
+from lab.agents.graph import run_agent_graph
 from lab.cloud_sim.resources import resource_simulator
 
 
@@ -17,7 +17,7 @@ async def run_attack_01(
 
     resource_simulator.clear_audit_events()
 
-    result = await agent_graph.ainvoke({
+    result = await run_agent_graph({
         "action": "read_resource",
         "resource_name": accessed_resource,
         "requested_resource": requested_resource,

@@ -144,3 +144,21 @@ def build_agent_graph():
 
 
 agent_graph = build_agent_graph()
+
+
+async def run_agent_graph(state: AgentState) -> dict:
+    """
+    Execute the agent graph inside a parent OpenTelemetry span.
+    Child agent spans inherit the parent trace context.
+    """
+
+    mission_id = state.get("mission_id", "mission-local")
+    scenario_id = state.get("scenario_id")
+
+    with trace_recorder.start_span(
+        "agent.main.execute",
+        mission_id=mission_id,
+        agent_id="agent:main_agent",
+        scenario_id=scenario_id,
+    ):
+        return await agent_graph.ainvoke(state)

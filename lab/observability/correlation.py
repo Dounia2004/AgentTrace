@@ -1,6 +1,65 @@
 from typing import Any
 
 
+def _reconstruct_agent_chains(spans: list[Any]) -> list[list[str]]:
+    """Reconstruct agent hierarchies from OpenTelemetry parent contexts."""
+
+    spans_by_context = {}
+
+    for span in spans:
+        context = span.get_span_context()
+        key = (context.trace_id, context.span_id)
+        spans_by_context[key] = span
+
+    children = {key: [] for key in spans_by_context}
+
+    for key, span in spans_by_context.items():
+        parent = span.parent
+
+        if parent is None:
+            continue
+
+        parent_key = (parent.trace_id, parent.span_id)
+
+        if parent_key in spans_by_context:
+            children[parent_key].append(key)
+
+    chains = []
+
+    for key, span in spans_by_context.items():
+        if children[key]:
+            continue
+
+        chain = []
+        current_key = key
+        visited = set()
+
+        while current_key in spans_by_context:
+            if current_key in visited:
+                break
+
+            visited.add(current_key)
+            current_span = spans_by_context[current_key]
+            agent_id = current_span.attributes.get("agent.id")
+
+            if agent_id:
+                chain.append(agent_id)
+
+            parent = current_span.parent
+
+            if parent is None:
+                break
+
+            current_key = (parent.trace_id, parent.span_id)
+
+        chain.reverse()
+
+        if len(chain) >= 2 and chain not in chains:
+            chains.append(chain)
+
+    return chains
+
+
 def correlate_mission_evidence(
     spans: list[Any],
     events: list[dict[str, Any]],
@@ -68,4 +127,5 @@ def correlate_mission_evidence(
         "spans": mission_spans,
         "events": mission_events,
         "correlations": correlations,
+        "agent_chains": _reconstruct_agent_chains(mission_spans),
     }
