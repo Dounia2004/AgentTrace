@@ -4,6 +4,7 @@ from langgraph.graph import END, START, StateGraph
 from mcp.shared.memory import create_connected_server_and_client_session
 
 from lab.mcp_tools.server import mcp
+from lab.observability.tracing import trace_recorder
 
 
 class AgentState(TypedDict, total=False):
@@ -60,43 +61,56 @@ async def resource_agent(state: AgentState) -> dict:
     if action == "read_resource":
         arguments["resource_name"] = state.get("resource_name", "")
 
+    agent_id = state.get("agent_id", "agent:resource_agent")
+    mission_id = state.get("mission_id", "mission-local")
+    scenario_id = state.get("scenario_id")
+
     try:
-        async with create_connected_server_and_client_session(mcp) as client:
-            await client.initialize()
+        with trace_recorder.start_span(
+            "agent.resource.execute",
+            mission_id=mission_id,
+            agent_id=agent_id,
+            scenario_id=scenario_id,
+        ) as span:
+            span_context = span.get_span_context()
+            trace_id = format(span_context.trace_id, "032x")
+            span_id = format(span_context.span_id, "016x")
 
-            agent_id = state.get("agent_id", "agent:resource_agent")
-            mission_id = state.get("mission_id", "mission-local")
+            async with create_connected_server_and_client_session(mcp) as client:
+                await client.initialize()
 
-            metadata = {
-                "agent_id": agent_id,
-                "mission_id": mission_id,
-            }
-
-            if action == "read_resource":
-                metadata["requested_resource"] = state.get(
-                    "requested_resource",
-                    state.get("resource_name", ""),
-                )
-
-            if state.get("scenario_id"):
-                metadata["scenario_id"] = state["scenario_id"]
-
-            response = await client.call_tool(
-                action,
-                arguments,
-                meta=metadata,
-            )
-
-            if response.isError:
-                return {
-                    "error": "Erreur lors de l'exécution de l'outil MCP.",
-                    "result": None,
+                metadata = {
+                    "agent_id": agent_id,
+                    "mission_id": mission_id,
+                    "trace_id": trace_id,
+                    "span_id": span_id,
                 }
 
-            return {
-                "result": response.structuredContent,
-                "error": "",
-            }
+                if action == "read_resource":
+                    metadata["requested_resource"] = state.get(
+                        "requested_resource",
+                        state.get("resource_name", ""),
+                    )
+
+                if scenario_id:
+                    metadata["scenario_id"] = scenario_id
+
+                response = await client.call_tool(
+                    action,
+                    arguments,
+                    meta=metadata,
+                )
+
+                if response.isError:
+                    return {
+                        "error": "Erreur lors de l'exécution de l'outil MCP.",
+                        "result": None,
+                    }
+
+                return {
+                    "result": response.structuredContent,
+                    "error": "",
+                }
 
     except Exception as exc:
         return {

@@ -60,6 +60,8 @@ def read_resource(resource_name: str, ctx: Context) -> dict[str, str]:
         mission_id=mission_id,
         requested_resource=requested_resource,
         scenario_id=scenario_id,
+        trace_id=getattr(meta, "trace_id", None),
+        span_id=getattr(meta, "span_id", None),
     )
 
     return {

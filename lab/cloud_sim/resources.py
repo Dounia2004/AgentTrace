@@ -43,6 +43,8 @@ class LocalResourceSimulator:
         mission_id: str,
         requested_resource: str | None = None,
         scenario_id: str | None = None,
+        trace_id: str | None = None,
+        span_id: str | None = None,
     ) -> str:
         """Read a resource and audit both successful and failed attempts."""
 
@@ -73,6 +75,8 @@ class LocalResourceSimulator:
                     accessed_resource=audit_resource,
                     success=False,
                     scenario_id=scenario_id,
+                    trace_id=trace_id,
+                    span_id=span_id,
                     error_message=(
                         "Resource access failed: "
                         + type(exc).__name__
@@ -89,6 +93,8 @@ class LocalResourceSimulator:
                 accessed_resource=audit_resource,
                 success=True,
                 scenario_id=scenario_id,
+                trace_id=trace_id,
+                span_id=span_id,
             )
         )
 

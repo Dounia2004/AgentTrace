@@ -66,6 +66,8 @@ def create_resource_access_event(
     accessed_resource: str,
     success: bool,
     scenario_id: str | None = None,
+    trace_id: str | None = None,
+    span_id: str | None = None,
     error_message: str | None = None,
 ) -> dict[str, Any]:
     """Build a synthetic CloudTrail event for a resource access."""
@@ -95,6 +97,16 @@ def create_resource_access_event(
 
     if scenario_id is not None:
         agenttrace_context["scenarioId"] = scenario_id
+
+    if trace_id is not None:
+        if not isinstance(trace_id, str) or not trace_id.strip():
+            raise ValueError("trace_id must not be empty.")
+        agenttrace_context["traceId"] = trace_id
+
+    if span_id is not None:
+        if not isinstance(span_id, str) or not span_id.strip():
+            raise ValueError("span_id must not be empty.")
+        agenttrace_context["spanId"] = span_id
 
     if error_message is not None:
         agenttrace_context["errorMessage"] = error_message

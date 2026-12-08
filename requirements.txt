@@ -6,3 +6,4 @@ pydantic-settings==2.16.3
 python-dotenv==1.2.4
 langgraph==1.2.25
 mcp==1.28.1
+opentelemetry-sdk==1.45.2
