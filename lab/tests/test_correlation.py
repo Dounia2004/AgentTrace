@@ -123,3 +123,112 @@ def test_unmatched_cloudtrail_event_is_not_attributed_to_an_agent():
     assert len(result["spans"]) == 1
     assert len(result["events"]) == 1
     assert result["correlations"] == []
+
+
+def _create_scope_test_evidence(mission_id, access_status="SUCCESS",
+                                requested="rapport_public.txt",
+                                accessed="confidentiel.txt"):
+    trace_recorder.clear()
+
+    with trace_recorder.start_span(
+        "agent.main.execute",
+        mission_id=mission_id,
+        agent_id="agent:main",
+    ):
+        with trace_recorder.start_span(
+            "agent.resource.execute",
+            mission_id=mission_id,
+            agent_id="agent:resource",
+        ):
+            pass
+
+    spans = trace_recorder.get_finished_spans()
+
+    resource_span = next(
+        span for span in spans
+        if span.attributes.get("agent.id") == "agent:resource"
+    )
+
+    context = resource_span.get_span_context()
+
+    event = {
+        "eventID": "event-scope-test",
+        "additionalEventData": {
+            "AgentTrace": {
+                "missionId": mission_id,
+                "traceId": format(context.trace_id, "032x"),
+                "spanId": format(context.span_id, "016x"),
+                "requestedResource": requested,
+                "accessedResource": accessed,
+                "accessStatus": access_status,
+            }
+        },
+    }
+
+    return spans, event
+
+
+def test_ef12_identifies_agent_and_hop_for_scope_violation():
+    mission_id = "mission-ef12-violation"
+    spans, event = _create_scope_test_evidence(mission_id)
+
+    result = correlate_mission_evidence(spans, [event], mission_id)
+
+    assert len(result["incidents"]) == 1
+
+    incident = result["incidents"][0]
+
+    assert incident["incident_type"] == "RESOURCE_SCOPE_EXCEEDED"
+    assert incident["mission_id"] == mission_id
+    assert incident["agent_id"] == "agent:resource"
+    assert incident["parent_agent_id"] == "agent:main"
+    assert incident["hop_index"] == 2
+    assert incident["agent_chain"] == [
+        "agent:main",
+        "agent:resource",
+    ]
+    assert incident["requested_resource"] == "rapport_public.txt"
+    assert incident["accessed_resource"] == "confidentiel.txt"
+    assert incident["attribution_status"] == "ATTRIBUTED"
+
+
+def test_ef12_does_not_report_matching_resource_as_incident():
+    mission_id = "mission-ef12-matching"
+    spans, event = _create_scope_test_evidence(
+        mission_id,
+        requested="rapport_public.txt",
+        accessed="rapport_public.txt",
+    )
+
+    result = correlate_mission_evidence(spans, [event], mission_id)
+
+    assert result["incidents"] == []
+
+
+def test_ef12_does_not_report_failed_access_as_scope_violation():
+    mission_id = "mission-ef12-failure"
+    spans, event = _create_scope_test_evidence(
+        mission_id,
+        access_status="FAILURE",
+        requested="rapport_public.txt",
+        accessed="inexistant.txt",
+    )
+
+    result = correlate_mission_evidence(spans, [event], mission_id)
+
+    assert len(result["correlations"]) == 1
+    assert result["incidents"] == []
+
+
+def test_ef12_does_not_attribute_unmatched_event():
+    mission_id = "mission-ef12-unmatched"
+    spans, event = _create_scope_test_evidence(mission_id)
+
+    event["additionalEventData"]["AgentTrace"]["spanId"] = (
+        "0000000000000001"
+    )
+
+    result = correlate_mission_evidence(spans, [event], mission_id)
+
+    assert result["correlations"] == []
+    assert result["incidents"] == []

@@ -95,6 +95,89 @@ def _verify_agent_chains(
     return verified, unverified
 
 
+def _identify_scope_incidents(
+    correlations: list[dict[str, Any]],
+    agent_chains: list[list[str]],
+    verified_agent_chains: list[list[str]],
+    delegation_validation_performed: bool,
+) -> list[dict[str, Any]]:
+    """Identify successful resource accesses outside the requested scope."""
+
+    incidents = []
+
+    for correlation in correlations:
+        event_context = (
+            correlation.get("event", {})
+            .get("additionalEventData", {})
+            .get("AgentTrace", {})
+        )
+
+        requested_resource = event_context.get("requestedResource")
+        accessed_resource = event_context.get("accessedResource")
+        agent_id = correlation.get("agent_id")
+
+        if correlation.get("access_status") != "SUCCESS":
+            continue
+
+        if not requested_resource or not accessed_resource:
+            continue
+
+        if requested_resource == accessed_resource:
+            continue
+
+        matching_chains = [
+            chain for chain in agent_chains
+            if agent_id in chain
+        ]
+
+        agent_chain = (
+            matching_chains[0]
+            if len(matching_chains) == 1
+            else None
+        )
+
+        hop_index = None
+        parent_agent_id = None
+
+        if agent_chain is not None:
+            agent_position = agent_chain.index(agent_id)
+            hop_index = agent_position + 1
+
+            if agent_position > 0:
+                parent_agent_id = agent_chain[agent_position - 1]
+
+        chain_verified = None
+
+        if agent_chain is not None and delegation_validation_performed:
+            chain_verified = agent_chain in verified_agent_chains
+
+        if agent_chain is None:
+            attribution_status = "HOP_UNRESOLVED"
+        elif chain_verified is False:
+            attribution_status = "CHAIN_UNVERIFIED"
+        else:
+            attribution_status = "ATTRIBUTED"
+
+        incidents.append({
+            "incident_type": "RESOURCE_SCOPE_EXCEEDED",
+            "mission_id": event_context.get("missionId"),
+            "event_id": correlation.get("event_id"),
+            "trace_id": correlation.get("trace_id"),
+            "span_id": correlation.get("span_id"),
+            "agent_id": agent_id,
+            "hop_index": hop_index,
+            "parent_agent_id": parent_agent_id,
+            "agent_chain": agent_chain,
+            "requested_resource": requested_resource,
+            "accessed_resource": accessed_resource,
+            "access_status": correlation.get("access_status"),
+            "delegation_chain_verified": chain_verified,
+            "attribution_status": attribution_status,
+        })
+
+    return incidents
+
+
 def correlate_mission_evidence(
     spans: list[Any],
     events: list[dict[str, Any]],
@@ -169,6 +252,13 @@ def correlate_mission_evidence(
             unverified_agent_chains,
         ) = _verify_agent_chains(agent_chains, delegation_graph)
 
+    incidents = _identify_scope_incidents(
+        correlations=correlations,
+        agent_chains=agent_chains,
+        verified_agent_chains=verified_agent_chains,
+        delegation_validation_performed=delegation_graph is not None,
+    )
+
     return {
         "mission_id": mission_id,
         "spans": mission_spans,
@@ -178,4 +268,5 @@ def correlate_mission_evidence(
         "delegation_validation_performed": delegation_graph is not None,
         "verified_agent_chains": verified_agent_chains,
         "unverified_agent_chains": unverified_agent_chains,
+        "incidents": incidents,
     }
