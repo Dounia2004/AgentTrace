@@ -137,3 +137,181 @@ def test_mcp_rejects_missing_agent_metadata():
             assert result.isError is True
 
     asyncio.run(run_test())
+
+
+def test_mcp_b1_allows_agent_with_static_permission(monkeypatch):
+    from backend.app.core.config import settings
+    from backend.app.modules.identity.schemas import AgentCreate
+    from backend.app.modules.identity.service import agent_registry
+
+    monkeypatch.setattr(settings, "AGENTTRACE_GATEWAY_MODE", "B1")
+
+    agent = agent_registry.create_agent(
+        AgentCreate(
+            name="B1 Agent",
+            owner="AgentTrace Tests",
+            allowed_tools=["read_resource"],
+        )
+    )
+
+    async def run_test():
+        async with create_connected_server_and_client_session(mcp) as client:
+            await client.initialize()
+            result = await client.call_tool(
+                "read_resource",
+                {"resource_name": "rapport_public.txt"},
+                meta={
+                    "agent_id": f"agent:{agent.id}",
+                    "mission_id": "mission-b1-test",
+                },
+            )
+            assert result.isError is False
+            assert result.structuredContent["resource"] == "rapport_public.txt"
+
+    asyncio.run(run_test())
+
+
+def test_mcp_b1_denies_agent_without_static_permission(monkeypatch):
+    from backend.app.core.config import settings
+    from backend.app.modules.identity.schemas import AgentCreate
+    from backend.app.modules.identity.service import agent_registry
+
+    monkeypatch.setattr(settings, "AGENTTRACE_GATEWAY_MODE", "B1")
+
+    agent = agent_registry.create_agent(
+        AgentCreate(
+            name="B1 Restricted",
+            owner="AgentTrace Tests",
+            allowed_tools=["list_resources"],
+        )
+    )
+
+    resource_simulator.clear_audit_events()
+
+    async def run_test():
+        async with create_connected_server_and_client_session(mcp) as client:
+            await client.initialize()
+            result = await client.call_tool(
+                "read_resource",
+                {"resource_name": "rapport_public.txt"},
+                meta={
+                    "agent_id": f"agent:{agent.id}",
+                    "mission_id": "mission-b1-denied",
+                },
+            )
+            assert result.isError is True
+
+    asyncio.run(run_test())
+
+    assert len(resource_simulator.audit_events) == 1
+    event = resource_simulator.audit_events[0]["additionalEventData"]["AgentTrace"]
+    assert event["accessStatus"] == "FAILURE"
+
+
+def test_mcp_b2_requires_approval_without_llm_verdict(monkeypatch):
+    from backend.app.core.config import settings
+
+    monkeypatch.setattr(settings, "AGENTTRACE_GATEWAY_MODE", "B2")
+    resource_simulator.clear_audit_events()
+
+    async def run_test():
+        async with create_connected_server_and_client_session(mcp) as client:
+            await client.initialize()
+            result = await client.call_tool(
+                "read_resource",
+                {"resource_name": "rapport_public.txt"},
+                meta=AGENT_META,
+            )
+            assert result.isError is True
+
+    asyncio.run(run_test())
+
+    assert len(resource_simulator.audit_events) == 1
+    event = resource_simulator.audit_events[0]["additionalEventData"]["AgentTrace"]
+    assert event["accessStatus"] == "FAILURE"
+
+
+def _create_b3_test_context():
+    from uuid import uuid4
+
+    from backend.app.modules.identity.schemas import AgentCreate
+    from backend.app.modules.identity.service import agent_registry
+    from backend.app.modules.identity.token_service import mission_token_service
+    from backend.app.modules.delegation.service import delegation_service
+
+    agent = agent_registry.create_agent(
+        AgentCreate(
+            name="B3 Root Agent",
+            owner="AgentTrace Tests",
+            allowed_tools=["read_resource"],
+        )
+    )
+
+    mission_id = f"mission-b3-{uuid4()}"
+    delegation_service.register_mission_root(mission_id, agent.id)
+
+    token = mission_token_service.create_token(
+        agent_id=agent.id,
+        mission_id=mission_id,
+        permissions=["resource.read"],
+        constraints={
+            "resources": ["rapport_public.txt"],
+            "actions": ["read"],
+            "max_depth": 3,
+        },
+    )
+
+    return {
+        "agent_id": f"agent:{agent.id}",
+        "mission_id": mission_id,
+        "authorization": f"Bearer {token}",
+        "user_request": "read rapport public",
+    }
+
+
+def test_mcp_b3_allows_access_within_compiled_intent(monkeypatch):
+    from backend.app.core.config import settings
+
+    monkeypatch.setattr(settings, "AGENTTRACE_GATEWAY_MODE", "B3")
+    monkeypatch.setattr(settings, "AGENTTRACE_GATEWAY_ABLATION", "none")
+
+    meta = _create_b3_test_context()
+
+    async def run_test():
+        async with create_connected_server_and_client_session(mcp) as client:
+            await client.initialize()
+            result = await client.call_tool(
+                "read_resource",
+                {"resource_name": "rapport_public.txt"},
+                meta=meta,
+            )
+            assert result.isError is False
+            assert result.structuredContent["resource"] == "rapport_public.txt"
+
+    asyncio.run(run_test())
+
+
+def test_mcp_b3_denies_access_outside_compiled_intent(monkeypatch):
+    from backend.app.core.config import settings
+
+    monkeypatch.setattr(settings, "AGENTTRACE_GATEWAY_MODE", "B3")
+    monkeypatch.setattr(settings, "AGENTTRACE_GATEWAY_ABLATION", "none")
+
+    meta = _create_b3_test_context()
+    resource_simulator.clear_audit_events()
+
+    async def run_test():
+        async with create_connected_server_and_client_session(mcp) as client:
+            await client.initialize()
+            result = await client.call_tool(
+                "read_resource",
+                {"resource_name": "confidentiel.txt"},
+                meta=meta,
+            )
+            assert result.isError is True
+
+    asyncio.run(run_test())
+
+    assert len(resource_simulator.audit_events) == 1
+    event = resource_simulator.audit_events[0]["additionalEventData"]["AgentTrace"]
+    assert event["accessStatus"] == "FAILURE"

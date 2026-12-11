@@ -11,13 +11,11 @@ from backend.app.modules.delegation.service import delegation_service
 bearer_scheme = HTTPBearer()
 
 
-def get_current_mission(
-    credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
-) -> dict:
-    """Vérifie le JWT et toute sa chaîne de délégation."""
+def validate_mission_token(token: str) -> dict:
+    """Valide un JWT, sa mission et toute sa chaîne de délégation."""
 
     try:
-        payload = mission_token_service.verify_token(credentials.credentials)
+        payload = mission_token_service.verify_token(token)
 
         actor_chain = []
         actor = payload["act"]
@@ -28,9 +26,7 @@ def get_current_mission(
             if not subject.startswith("agent:"):
                 raise ValueError("Invalid actor identity")
 
-            actor_chain.append(
-                UUID(subject.removeprefix("agent:"))
-            )
+            actor_chain.append(UUID(subject.removeprefix("agent:")))
             actor = actor.get("act")
 
         if not actor_chain or len(actor_chain) != len(set(actor_chain)):
@@ -43,10 +39,8 @@ def get_current_mission(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    # Tous les agents de la chaîne doivent être actifs.
     for agent_id in actor_chain:
         agent = agent_registry.get_agent(agent_id)
-
         if agent is None or not agent.is_active:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -55,16 +49,19 @@ def get_current_mission(
 
     mission_id = payload["mission_id"]
 
-    # Le dernier agent de la chaîne doit être la racine enregistrée.
-    root_id = delegation_service.mission_roots.get(mission_id)
+    if not delegation_service.is_mission_active(mission_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Mission is not active",
+        )
 
+    root_id = delegation_service.mission_roots.get(mission_id)
     if root_id is None or actor_chain[-1] != root_id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Invalid mission actor chain",
         )
 
-    # Vérifier chaque délégation parent -> enfant.
     for child_id, parent_id in zip(actor_chain, actor_chain[1:]):
         valid_edge = any(
             delegation.parent_agent_id == parent_id
@@ -81,3 +78,10 @@ def get_current_mission(
             )
 
     return payload
+
+
+def get_current_mission(
+    credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
+) -> dict:
+    """Dépendance FastAPI utilisant la validation commune."""
+    return validate_mission_token(credentials.credentials)

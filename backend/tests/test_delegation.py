@@ -1771,3 +1771,81 @@ def test_security_rejects_wrong_mission_root(setup_delegation, monkeypatch):
 
     assert response.status_code == 403
     assert response.json()["detail"] == "Invalid mission actor chain"
+
+
+
+def test_mission_lifecycle_end_and_no_reactivation(setup_delegation):
+    registry, service, parent, child = setup_delegation
+    mission_id = "mission-test-001"
+
+    assert service.is_mission_active(mission_id) is True
+
+    service.end_mission(mission_id, parent.id)
+
+    assert service.is_mission_active(mission_id) is False
+    assert service.mission_states[mission_id] == "ENDED"
+
+    # Réenregistrer la même racine ne doit pas réactiver la mission.
+    service.register_mission_root(mission_id, parent.id)
+
+    assert service.is_mission_active(mission_id) is False
+
+
+def test_only_mission_root_can_end_mission(setup_delegation):
+    registry, service, parent, child = setup_delegation
+
+    with pytest.raises(HTTPException) as exc:
+        service.end_mission("mission-test-001", child.id)
+
+    assert exc.value.status_code == 403
+    assert service.is_mission_active("mission-test-001") is True
+
+
+def test_ending_unknown_mission_returns_404(setup_delegation):
+    registry, service, parent, child = setup_delegation
+
+    with pytest.raises(HTTPException) as exc:
+        service.end_mission("unknown-mission", parent.id)
+
+    assert exc.value.status_code == 404
+
+
+def test_ending_mission_twice_returns_409(setup_delegation):
+    registry, service, parent, child = setup_delegation
+    mission_id = "mission-test-001"
+
+    service.end_mission(mission_id, parent.id)
+
+    with pytest.raises(HTTPException) as exc:
+        service.end_mission(mission_id, parent.id)
+
+    assert exc.value.status_code == 409
+
+
+
+def test_ended_mission_has_no_effective_permissions(setup_delegation):
+    registry, service, parent, child = setup_delegation
+    mission_id = "mission-test-001"
+
+    service.end_mission(mission_id, parent.id)
+
+    assert service.get_effective_permissions(parent.id, mission_id) == set()
+
+
+def test_cannot_create_delegation_after_mission_ends(setup_delegation):
+    registry, service, parent, child = setup_delegation
+    mission_id = "mission-test-001"
+
+    service.end_mission(mission_id, parent.id)
+
+    data = DelegationCreate(
+        parent_agent_id=parent.id,
+        child_agent_id=child.id,
+        mission_id=mission_id,
+        delegated_permissions=["s3.read"],
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        service.create_delegation(data)
+
+    assert exc.value.status_code == 409

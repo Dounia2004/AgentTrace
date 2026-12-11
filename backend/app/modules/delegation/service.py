@@ -17,6 +17,7 @@ class DelegationService:
     def __init__(self):
         self.delegations: dict[UUID, DelegationResponse] = {}
         self.mission_roots: dict[str, UUID] = {}
+        self.mission_states: dict[str, str] = {}
 
     def _is_delegation_valid(self, delegation: DelegationResponse) -> bool:
         """Vérifie qu'une délégation est active et non expirée."""
@@ -60,9 +61,41 @@ class DelegationService:
                 detail="A root agent is already registered for this mission",
             )
 
-        # Réenregistrer le même agent est autorisé.
+        # Réenregistrer le même agent est autorisé, mais ne
+        # réactive jamais une mission déjà clôturée.
         self.mission_roots[mission_id] = agent_id
+        self.mission_states.setdefault(mission_id, "ACTIVE")
 
+    def is_mission_active(self, mission_id: str) -> bool:
+        """Retourne True uniquement pour une mission explicitement active."""
+        return (
+            mission_id in self.mission_roots
+            and self.mission_states.get(mission_id) == "ACTIVE"
+        )
+
+    def end_mission(self, mission_id: str, actor_id: UUID) -> None:
+        """Clôture une mission ; seul son agent racine peut le faire."""
+        root_id = self.mission_roots.get(mission_id)
+
+        if root_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Mission not found",
+            )
+
+        if actor_id != root_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only the mission root can end the mission",
+            )
+
+        if not self.is_mission_active(mission_id):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Mission is already inactive",
+            )
+
+        self.mission_states[mission_id] = "ENDED"
 
     def _path_exists(self, start_id: UUID, target_id: UUID, mission_id: str) -> bool:
         """
@@ -107,6 +140,9 @@ class DelegationService:
         Un agent doit appartenir à une chaîne de délégation active
         depuis la racine de sa mission.
         """
+
+        if not self.is_mission_active(mission_id):
+            return set()
 
         agent = agent_registry.get_agent(agent_id)
 
@@ -234,6 +270,18 @@ class DelegationService:
         self,
         data: DelegationCreate
     ) -> DelegationResponse:
+
+        if data.mission_id not in self.mission_roots:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Mission root is not registered",
+            )
+
+        if not self.is_mission_active(data.mission_id):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Cannot create a delegation for an inactive mission",
+            )
 
         parent = agent_registry.get_agent(data.parent_agent_id)
         child = agent_registry.get_agent(data.child_agent_id)

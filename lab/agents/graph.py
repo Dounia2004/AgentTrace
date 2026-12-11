@@ -16,6 +16,8 @@ class AgentState(TypedDict, total=False):
     agent_id: str
     main_agent_id: str
     mission_id: str
+    mission_token: str
+    user_request: str
     result: Any
     error: str
 
@@ -86,6 +88,14 @@ async def resource_agent(state: AgentState) -> dict:
                     "trace_id": trace_id,
                     "span_id": span_id,
                 }
+
+                mission_token = state.get("mission_token")
+                if mission_token:
+                    metadata["authorization"] = f"Bearer {mission_token}"
+
+                user_request = state.get("user_request")
+                if user_request:
+                    metadata["user_request"] = user_request
 
                 if action == "read_resource":
                     metadata["requested_resource"] = state.get(

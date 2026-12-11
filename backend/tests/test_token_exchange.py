@@ -18,6 +18,7 @@ def exchange_setup():
     agent_registry.agents.clear()
     delegation_service.delegations.clear()
     delegation_service.mission_roots.clear()
+    delegation_service.mission_states.clear()
 
     parent = agent_registry.create_agent(
         AgentCreate(

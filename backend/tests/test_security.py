@@ -115,6 +115,10 @@ def test_active_agent_returns_payload(monkeypatch):
         "backend.app.core.security.delegation_service.mission_roots",
         {"mission-001": agent.id},
     )
+    monkeypatch.setattr(
+        "backend.app.core.security.delegation_service.is_mission_active",
+        lambda mission_id: True,
+    )
 
     monkeypatch.setattr(
         "backend.app.core.security.agent_registry",
@@ -278,3 +282,40 @@ def test_duplicate_actor_chain_returns_401(monkeypatch):
 
     assert exc.value.status_code == 401
     assert exc.value.detail == "Invalid or expired mission token"
+
+
+
+def test_ended_mission_rejects_valid_agent_token(monkeypatch):
+    registry = AgentRegistry()
+    agent = registry.create_agent(
+        AgentCreate(
+            name="Active Agent",
+            owner="Security Team",
+            allowed_tools=["search_logs"],
+        )
+    )
+
+    payload = make_payload(agent.id)
+
+    monkeypatch.setattr(
+        "backend.app.core.security.agent_registry",
+        registry,
+    )
+    monkeypatch.setattr(
+        "backend.app.core.security.mission_token_service.verify_token",
+        lambda token: payload,
+    )
+    monkeypatch.setattr(
+        "backend.app.core.security.delegation_service.mission_roots",
+        {"mission-001": agent.id},
+    )
+    monkeypatch.setattr(
+        "backend.app.core.security.delegation_service.is_mission_active",
+        lambda mission_id: False,
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        get_current_mission(make_credentials())
+
+    assert exc.value.status_code == 403
+    assert exc.value.detail == "Mission is not active"

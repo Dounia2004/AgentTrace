@@ -94,3 +94,19 @@ def revoke_delegation(
         delegation_id=delegation_id,
         actor_id=actor_id,
     )
+
+@router.post("/missions/{mission_id}/end")
+def end_mission(
+    mission_id: str,
+    mission: dict = Depends(get_current_mission),
+):
+    if mission["mission_id"] != mission_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Token does not belong to this mission",
+        )
+
+    actor_id = get_current_agent_id(mission)
+    delegation_service.end_mission(mission_id, actor_id)
+
+    return {"mission_id": mission_id, "status": "ENDED"}

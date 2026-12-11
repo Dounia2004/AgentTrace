@@ -20,6 +20,7 @@ def intent_context():
     agent_registry.agents.clear()
     delegation_service.delegations.clear()
     delegation_service.mission_roots.clear()
+    delegation_service.mission_states.clear()
 
     agent = agent_registry.create_agent(
         AgentCreate(

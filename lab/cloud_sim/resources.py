@@ -35,6 +35,40 @@ class LocalResourceSimulator:
         """Clear audit events, mainly for isolated test scenarios."""
         self._audit_events.clear()
 
+    def record_access_denied(
+        self,
+        resource_name: str,
+        *,
+        agent_id: str,
+        mission_id: str,
+        requested_resource: str | None = None,
+        scenario_id: str | None = None,
+        trace_id: str | None = None,
+        span_id: str | None = None,
+        reason: str,
+    ) -> None:
+        """Record a gateway denial without accessing the resource."""
+
+        audit_resource = (
+            resource_name
+            if isinstance(resource_name, str) and resource_name.strip()
+            else "<empty>"
+        )
+
+        self._audit_events.append(
+            create_resource_access_event(
+                agent_id=agent_id,
+                mission_id=mission_id,
+                requested_resource=requested_resource or audit_resource,
+                accessed_resource=audit_resource,
+                success=False,
+                scenario_id=scenario_id,
+                trace_id=trace_id,
+                span_id=span_id,
+                error_message=f"Gateway denied access: {reason}",
+            )
+        )
+
     def read_resource(
         self,
         resource_name: str,
