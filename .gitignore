@@ -24,3 +24,6 @@ Thumbs.db
 data/generated/
 
 .coverage
+
+# Generated evaluation reports
+artifacts/
