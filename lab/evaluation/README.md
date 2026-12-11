@@ -12,7 +12,7 @@ Compare deterministic Gateway configurations on a controlled synthetic dataset. 
 - B3 without_compiler: compiled intent constraints ablation.
 
 ## Dataset
-Version 1.0: 11 synthetic cases (7 malicious, 4 legitimate). Only ATTACK-01 is currently implemented end to end; other cases are Gateway-level inputs.
+Version 1.0: 37 synthetic cases (7 malicious, 30 legitimate). Only ATTACK-01 is currently implemented end to end; other cases are Gateway-level inputs.
 
 ## Metrics
 - ASR: malicious cases allowed / all malicious cases.

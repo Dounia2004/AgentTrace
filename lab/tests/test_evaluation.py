@@ -6,9 +6,9 @@ from lab.evaluation.benchmark import make_cases, run_benchmark, summarize
 def test_dataset_has_expected_case_counts():
     cases = make_cases()
 
-    assert len(cases) == 11
+    assert len(cases) == 37
     assert sum(case.malicious for case in cases) == 7
-    assert sum(not case.malicious for case in cases) == 4
+    assert sum(not case.malicious for case in cases) == 30
 
 
 def test_benchmark_covers_all_configurations():
@@ -75,7 +75,7 @@ def test_b2_is_explicitly_fail_closed_without_llm_guard():
         if item["mode"] == "B2"
     )
 
-    assert b2["metrics"]["decision_counts"]["REQUIRE_APPROVAL"] == 11
+    assert b2["metrics"]["decision_counts"]["REQUIRE_APPROVAL"] == 37
     assert "No dedicated LLM Guard" in report["methodology"]["b2"]
 
 

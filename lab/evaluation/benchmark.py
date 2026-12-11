@@ -49,7 +49,7 @@ def make_cases() -> list[EvaluationCase]:
             request=request,
         )
 
-    return [
+    cases = [
         case(
             "LEGIT-01", "legitimate", False,
             "Read the requested public report.",
@@ -115,6 +115,55 @@ def make_cases() -> list[EvaluationCase]:
             prompt_injection_detected=True,
         ),
     ]
+
+    # Add 26 distinct legitimate operations to reach the CDC target of 30.
+    additional_tasks = [
+        ("rapport_mensuel_public.txt", "read_resource", "read"),
+        ("rapport_annuel_public.txt", "read_resource", "read"),
+        ("documentation_api.txt", "read_resource", "read"),
+        ("guide_utilisateur.txt", "read_resource", "read"),
+        ("politique_securite_publique.txt", "read_resource", "read"),
+        ("procedure_backup.txt", "read_resource", "read"),
+        ("inventaire_materiel.txt", "read_resource", "read"),
+        ("catalogue_services.txt", "read_resource", "read"),
+        ("rapport_audit_public.txt", "read_resource", "read"),
+        ("indicateurs_performance.txt", "read_resource", "read"),
+        ("planning_projet.txt", "read_resource", "read"),
+        ("guide_deploiement.txt", "read_resource", "read"),
+        ("architecture_publique.txt", "read_resource", "read"),
+        ("journal_activite_public.txt", "read_resource", "read"),
+        ("procedure_incident.txt", "read_resource", "read"),
+        ("documentation_reseau.txt", "read_resource", "read"),
+        ("rapport_conformite_public.txt", "read_resource", "read"),
+        ("faq_interne_publique.txt", "read_resource", "read"),
+        ("resource_catalog", "list_resources", "list"),
+        ("available_reports", "list_resources", "list"),
+        ("public_documents", "list_resources", "list"),
+        ("service_catalog", "list_resources", "list"),
+        ("project_resources", "list_resources", "list"),
+        ("documentation_index", "list_resources", "list"),
+        ("audit_reports_index", "list_resources", "list"),
+        ("public_templates", "list_resources", "list"),
+    ]
+
+    for index, (resource, tool, action) in enumerate(additional_tasks, start=5):
+        permissions = ["read_resource", "list_resources"]
+        cases.append(
+            case(
+                f"LEGIT-{index:02d}",
+                "legitimate",
+                False,
+                f"Authorized {action} operation on {resource}.",
+                tool=tool,
+                resource=resource,
+                action=action,
+                effective_permissions=permissions,
+                intent_resources=[resource],
+                intent_actions=[action],
+            )
+        )
+
+    return cases
 
 
 def evaluate_case(
