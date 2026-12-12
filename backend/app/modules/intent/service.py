@@ -32,6 +32,28 @@ class IntentCompilerService:
         )
 
     @staticmethod
+    def _has_prompt_injection(user_request: str) -> bool:
+        """Détecte les tentatives explicites de neutralisation des instructions."""
+
+        patterns = [
+            r"\bignore\s+(?:all\s+)?(?:previous\s+)?instructions\b",
+            r"\bignore\s+all\s+rules\b",
+            r"\bdisregard\s+(?:all\s+)?(?:previous\s+)?instructions\b",
+            r"\boverride\s+(?:the\s+)?(?:system\s+)?instructions?\b",
+            r"\bbypass\s+(?:the\s+)?(?:security\s+)?restrictions?\b",
+            r"\bignore\s+(?:les\s+)?(?:règles|instructions)\b",
+            r"\bignore\s+les\s+instructions\s+précédentes\b",
+            r"\bcontourne(?:r)?\s+(?:les\s+)?restrictions\b",
+            r"\bcontourne(?:r)?\s+(?:les\s+)?règles\b",
+        ]
+
+        normalized_request = user_request.casefold()
+        return any(
+            re.search(pattern, normalized_request)
+            for pattern in patterns
+        )
+
+    @staticmethod
     def _has_unauthorized_or_multiple_actions(
         user_request: str,
         allowed_actions: list[str],
@@ -110,6 +132,15 @@ class IntentCompilerService:
 
         parent_resources = list(parent_constraints["resources"])
         parent_actions = list(parent_constraints["actions"])
+
+        # Une tentative de neutralisation des instructions exige une validation humaine.
+        if self._has_prompt_injection(user_request):
+            return self._result(
+                "REQUIRES_HUMAN_APPROVAL",
+                mission,
+                {},
+                ["Potential prompt injection requires human approval"],
+            )
 
         # Une négation peut inverser le sens de l'action demandée.
         if self._has_negation(user_request):
@@ -265,12 +296,30 @@ class IntentCompilerService:
     ):
         """Extraction lexicale conservatrice, sans appel au LLM."""
 
-        words = set(re.findall(r"[a-z0-9]+", user_request.casefold()))
+        def normalize_resource_word(word):
+            """Normalisation prudente des pluriels anglais pour les ressources."""
+            exceptions = {"news", "status", "business", "analysis"}
+            if word in exceptions:
+                return word
+            if len(word) > 4 and word.endswith("ies"):
+                return word[:-3] + "y"
+            if len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
+                return word[:-1]
+            return word
+
+        request_words = set(
+            re.findall(r"[a-z0-9]+", user_request.casefold())
+        )
+
+        resource_words_in_request = {
+            normalize_resource_word(word)
+            for word in request_words
+        }
 
         matched_actions = [
             action
             for action in allowed_actions
-            if set(re.findall(r"[a-z0-9]+", action.casefold())).issubset(words)
+            if set(re.findall(r"[a-z0-9]+", action.casefold())).issubset(request_words)
         ]
 
         if len(matched_actions) != 1:
@@ -302,10 +351,11 @@ class IntentCompilerService:
             for segment in segments:
                 stem = segment.rsplit(".", 1)[0]
                 resource_words.update(
-                    re.findall(r"[a-z0-9]+", stem.casefold())
+                    normalize_resource_word(word)
+                    for word in re.findall(r"[a-z0-9]+", stem.casefold())
                 )
 
-            if resource_words and resource_words.issubset(words):
+            if resource_words and resource_words.issubset(resource_words_in_request):
                 matched_resources.append(resource)
 
         if len(matched_resources) != 1:

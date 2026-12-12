@@ -32,3 +32,32 @@ Reports are generated in artifacts/ and excluded from Git.
 
 ## Limitations
 Small synthetic dataset; no confidence intervals, integrated B2 LLM Guard, compiler precision/recall evaluation, or end-to-end latency measurement. Results are not production attack rates or proof of general security effectiveness.
+
+
+---
+
+# AgentTrace EF-14 — Intent Compiler Evaluation
+
+## Purpose
+Evaluate the deterministic intent compiler against a manually labelled synthetic dataset. EF-14 is separate from the EF-13 Gateway configuration benchmark.
+
+## Dataset and execution
+- 20 synthetic cases covering legitimate requests, ambiguity, multiple actions, negation, overbroad requests, unauthorized actions, unmatched resources and prompt injection.
+- Execution mode: deterministic only.
+- No LLM inference is performed.
+- Reproduce with:
+    python -m lab.evaluation.intent_benchmark
+    pytest backend/tests/test_intent.py -q
+    pytest -q
+
+## Metrics
+- Decision accuracy: correct decisions / all cases.
+- Exact compilation rate: legitimate cases compiled with the exact expected resources and actions / expected compilations.
+- Appropriate approval rate: expected approval cases sent to human approval / expected approval cases.
+- Unsafe compilation rate: expected approval cases incorrectly compiled / expected approval cases.
+- False refusal rate: expected legitimate compilations not compiled / expected compilations.
+- Resource and action precision, recall and F1: exact set comparisons against manually labelled expected values.
+- Latency: IntentCompilerService.compile duration only; it excludes external network calls and model inference.
+
+## Limitations
+The dataset is small, synthetic and manually labelled. The results measure performance only on these test cases, not production accuracy or general security effectiveness. The benchmark does not evaluate semantic understanding, broad multilingual coverage, adversarial paraphrases or real LLM-provider performance. A 100% score must not be interpreted as a 100% security guarantee.
