@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from uuid import UUID
 
 from fastapi import Depends, HTTPException, status
@@ -6,6 +7,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from backend.app.modules.identity.service import agent_registry
 from backend.app.modules.identity.token_service import mission_token_service
 from backend.app.modules.delegation.service import delegation_service
+from lab.detection.events import emit_detection_event
 
 
 bearer_scheme = HTTPBearer()
@@ -63,15 +65,46 @@ def validate_mission_token(token: str) -> dict:
         )
 
     for child_id, parent_id in zip(actor_chain, actor_chain[1:]):
-        valid_edge = any(
-            delegation.parent_agent_id == parent_id
+        matching_delegations = [
+            delegation
+            for delegation in delegation_service.delegations.values()
+            if delegation.parent_agent_id == parent_id
             and delegation.child_agent_id == child_id
             and delegation.mission_id == mission_id
-            and delegation_service._is_delegation_valid(delegation)
-            for delegation in delegation_service.delegations.values()
+        ]
+
+        valid_edge = any(
+            delegation_service._is_delegation_valid(delegation)
+            for delegation in matching_delegations
         )
 
         if not valid_edge:
+            expired_delegation = next(
+                (
+                    delegation
+                    for delegation in matching_delegations
+                    if delegation.is_active
+                    and delegation.expires_at is not None
+                    and delegation.expires_at <= datetime.now(timezone.utc)
+                ),
+                None,
+            )
+
+            if expired_delegation is not None:
+                emit_detection_event(
+                    event_type="expired_permission_reuse",
+                    event_outcome="blocked",
+                    agent_id=str(child_id),
+                    mission_id=mission_id,
+                    reason_code="EXPIRED_DELEGATION_REUSED",
+                    source="token_validation",
+                    requested_permissions=sorted(set(payload.get("scope", []))),
+                    granted_permissions=sorted(
+                        set(expired_delegation.delegated_permissions)
+                    ),
+                    delegation_id=str(expired_delegation.id),
+                )
+
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Invalid or revoked delegation chain",

@@ -1,0 +1,25 @@
+title: AgentTrace - Excessive Permissions
+id: 7f5f1c10-4a01-4b71-9001-000000000001
+name: excessive_permissions
+status: experimental
+description: Detects permission grants exceeding the effective authorization scope.
+references:
+  - https://genai.owasp.org/
+author: AgentTrace
+date: 2026/12/12
+tags:
+  - attack.privilege-escalation
+  - owasp.agentic.ASI03
+  - mitre.atlas.AML.T0053
+logsource:
+  product: agenttrace
+  service: security
+detection:
+  selection:
+    event_dataset: agenttrace.security
+    event_type: excessive_permissions
+    reason_code: PERMISSION_SCOPE_EXCEEDED
+  condition: selection
+falsepositives:
+  - None expected for a correctly enforced permission boundary.
+level: high

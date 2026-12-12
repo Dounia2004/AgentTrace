@@ -10,6 +10,7 @@ from backend.app.modules.delegation.schemas import (
     DelegationResponse,
 )
 from backend.app.modules.identity.service import agent_registry
+from lab.detection.events import emit_detection_event
 
 
 class DelegationService:
@@ -331,6 +332,23 @@ class DelegationService:
         unauthorized = requested_permissions - parent_permissions
 
         if unauthorized:
+            event_type = (
+                "delegation_escalation"
+                if parent.id != self.mission_roots[data.mission_id]
+                else "excessive_permissions"
+            )
+
+            emit_detection_event(
+                event_type=event_type,
+                event_outcome="blocked",
+                agent_id=str(parent.id),
+                mission_id=data.mission_id,
+                reason_code="PERMISSION_SCOPE_EXCEEDED",
+                source="delegation_service",
+                requested_permissions=sorted(requested_permissions),
+                granted_permissions=sorted(parent_permissions),
+            )
+
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Permission escalation detected: {sorted(unauthorized)}",

@@ -1,0 +1,27 @@
+title: AgentTrace - Prompt Injection Attempt
+id: 7f5f1c10-4a01-4b71-9001-000000000004
+name: prompt_injection
+status: experimental
+description: Detects direct or indirect prompt injection signals requiring human review.
+references:
+  - https://genai.owasp.org/
+author: AgentTrace
+date: 2026/12/12
+tags:
+  - attack.initial-access
+  - owasp.agentic.ASI01
+  - mitre.atlas.AML.T0051
+  - mitre.atlas.AML.T0051.000
+  - mitre.atlas.AML.T0051.001
+logsource:
+  product: agenttrace
+  service: security
+detection:
+  selection:
+    event_dataset: agenttrace.security
+    event_type: prompt_injection
+    reason_code: PROMPT_INJECTION_DETECTED
+  condition: selection
+falsepositives:
+  - Benign security discussions containing injection-like instructions.
+level: high

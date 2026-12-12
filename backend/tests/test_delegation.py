@@ -1849,3 +1849,83 @@ def test_cannot_create_delegation_after_mission_ends(setup_delegation):
         service.create_delegation(data)
 
     assert exc.value.status_code == 409
+
+
+def test_excessive_permissions_emits_detection_event(setup_delegation):
+    from lab.detection.events import detection_event_store
+
+    registry, service, parent, child = setup_delegation
+    detection_event_store.clear()
+
+    data = DelegationCreate(
+        parent_agent_id=parent.id,
+        child_agent_id=child.id,
+        mission_id="mission-test-001",
+        delegated_permissions=["s3.delete"],
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        service.create_delegation(data)
+
+    assert exc.value.status_code == 403
+
+    events = detection_event_store.events
+    assert len(events) == 1
+
+    event = events[0]
+    assert event["event_type"] == "excessive_permissions"
+    assert event["event_outcome"] == "blocked"
+    assert event["agent_id"] == str(parent.id)
+    assert event["mission_id"] == "mission-test-001"
+    assert event["reason_code"] == "PERMISSION_SCOPE_EXCEEDED"
+    assert event["source"] == "delegation_service"
+    assert event["requested_permissions"] == ["s3.delete"]
+    assert set(event["granted_permissions"]) == {"s3.read", "s3.list"}
+
+
+def test_delegation_escalation_emits_detection_event(setup_delegation):
+    from lab.detection.events import detection_event_store
+
+    registry, service, parent, child = setup_delegation
+    detection_event_store.clear()
+
+    grandchild = registry.create_agent(
+        AgentCreate(
+            name="Grandchild Agent",
+            owner="Security Team",
+            allowed_tools=["s3.read", "s3.list"],
+        )
+    )
+
+    first_delegation = DelegationCreate(
+        parent_agent_id=parent.id,
+        child_agent_id=child.id,
+        mission_id="mission-test-001",
+        delegated_permissions=["s3.read"],
+    )
+    service.create_delegation(first_delegation)
+
+    escalation_attempt = DelegationCreate(
+        parent_agent_id=child.id,
+        child_agent_id=grandchild.id,
+        mission_id="mission-test-001",
+        delegated_permissions=["s3.list"],
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        service.create_delegation(escalation_attempt)
+
+    assert exc.value.status_code == 403
+
+    events = detection_event_store.events
+    assert len(events) == 1
+
+    event = events[0]
+    assert event["event_type"] == "delegation_escalation"
+    assert event["event_outcome"] == "blocked"
+    assert event["agent_id"] == str(child.id)
+    assert event["mission_id"] == "mission-test-001"
+    assert event["reason_code"] == "PERMISSION_SCOPE_EXCEEDED"
+    assert event["source"] == "delegation_service"
+    assert event["requested_permissions"] == ["s3.list"]
+    assert event["granted_permissions"] == ["s3.read"]

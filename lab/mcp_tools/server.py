@@ -13,6 +13,7 @@ from backend.app.modules.intent.service import intent_compiler_service
 from lab.gateway.schemas import GatewayRequest
 from lab.gateway.service import GatewayDecisionEngine
 from lab.cloud_sim.resources import resource_simulator
+from lab.detection.events import emit_detection_event
 
 
 Settings.model_rebuild()
@@ -54,13 +55,13 @@ def evaluate_access(
     tool: str,
     resource: str,
     action: str,
-) -> tuple[bool, str]:
+) -> tuple[bool, str, str]:
     mode = settings.AGENTTRACE_GATEWAY_MODE
     ablation = settings.AGENTTRACE_GATEWAY_ABLATION
 
     # B0: baseline historique, sans contrôle supplémentaire.
     if mode == "B0":
-        return True, "B0 baseline"
+        return True, "B0 baseline", "ALLOW"
 
     agent_id_text, mission_id = get_agent_context(ctx)
     meta = ctx.request_context.meta
@@ -76,17 +77,17 @@ def evaluate_access(
             llm_guard_allows=None,
         )
         decision = gateway_engine.evaluate(request)
-        return decision.outcome == "ALLOW", decision.reason
+        return decision.outcome == "ALLOW", decision.reason, decision.outcome
 
     try:
         agent_uuid = parse_agent_id(agent_id_text)
     except (ValueError, AttributeError):
-        return False, "Invalid agent identity"
+        return False, "Invalid agent identity", "DENY"
 
     agent = agent_registry.get_agent(agent_uuid)
 
     if agent is None or not agent.is_active:
-        return False, "Unknown or inactive agent"
+        return False, "Unknown or inactive agent", "DENY"
 
     # B1: permissions statiques de l'agent.
     if mode == "B1":
@@ -99,23 +100,23 @@ def evaluate_access(
             static_permissions=list(agent.allowed_tools),
         )
         decision = gateway_engine.evaluate(request)
-        return decision.outcome == "ALLOW", decision.reason
+        return decision.outcome == "ALLOW", decision.reason, decision.outcome
 
     # B3: validation du JWT et de toute la chaîne de délégation.
     authorization = getattr(meta, "authorization", None)
 
     if not isinstance(authorization, str) or not authorization.startswith("Bearer "):
-        return False, "A Bearer mission token is required"
+        return False, "A Bearer mission token is required", "DENY"
 
     token = authorization.removeprefix("Bearer ").strip()
 
     try:
         payload = validate_mission_token(token)
     except Exception:
-        return False, "Mission token validation failed"
+        return False, "Mission token validation failed", "DENY"
 
     if payload.get("mission_id") != mission_id:
-        return False, "Mission identifier mismatch"
+        return False, "Mission identifier mismatch", "DENY"
 
     actor_chain = []
     actor = payload.get("act")
@@ -126,10 +127,10 @@ def evaluate_access(
             actor_chain.append(UUID(subject.removeprefix("agent:")))
             actor = actor.get("act")
     except (KeyError, TypeError, ValueError, AttributeError):
-        return False, "Invalid token actor chain"
+        return False, "Invalid token actor chain", "DENY"
 
     if not actor_chain or actor_chain[0] != agent_uuid:
-        return False, "Agent identity does not match token"
+        return False, "Agent identity does not match token", "DENY"
 
     effective_permissions = delegation_service.get_effective_permissions(
         agent_uuid, mission_id
@@ -158,7 +159,7 @@ def evaluate_access(
         ]
 
         if len(matching_delegations) != 1:
-            return False, "Active parent delegation could not be verified"
+            return False, "Active parent delegation could not be verified", "DENY"
 
         delegated_permissions = list(
             matching_delegations[0].delegated_permissions
@@ -174,11 +175,28 @@ def evaluate_access(
     sensitive_or_ambiguous = False
 
     if isinstance(user_request, str) and user_request.strip():
+        prompt_injection_detected = (
+            intent_compiler_service._has_prompt_injection(user_request)
+        )
+
         compilation = intent_compiler_service.compile(
             user_request=user_request,
             mode="deterministic",
             mission=payload,
         )
+
+        if prompt_injection_detected:
+            emit_detection_event(
+                event_type="prompt_injection",
+                event_outcome="detected",
+                agent_id=agent_id_text,
+                mission_id=mission_id,
+                reason_code="PROMPT_INJECTION_DETECTED",
+                source="intent_compiler",
+                injection_type="direct",
+                trace_id=getattr(meta, "trace_id", None),
+                span_id=getattr(meta, "span_id", None),
+            )
 
         if compilation["decision"] == "COMPILED":
             compiled_constraints = compilation["constraints"]["constraints"]
@@ -194,10 +212,10 @@ def evaluate_access(
             sensitive_or_ambiguous = True
 
         else:
-            return False, "Intent compiler rejected the request"
+            return False, "Intent compiler rejected the request", "DENY"
 
     else:
-        return False, "A user_request is required for B3 authorization"
+        return False, "A user_request is required for B3 authorization", "DENY"
 
     request = GatewayRequest(
         mode="B3",
@@ -221,12 +239,12 @@ def evaluate_access(
     )
 
     decision = gateway_engine.evaluate(request)
-    return decision.outcome == "ALLOW", decision.reason
+    return decision.outcome == "ALLOW", decision.reason, decision.outcome
 
 
 @mcp.tool()
 def list_resources(ctx: Context) -> list[str]:
-    allowed, reason = evaluate_access(
+    allowed, reason, outcome = evaluate_access(
         ctx,
         tool="list_resources",
         resource="resource_catalog",
@@ -252,7 +270,7 @@ def read_resource(resource_name: str, ctx: Context) -> dict[str, str]:
     span_id = getattr(meta, "span_id", None)
 
     # Le contrôle porte sur la ressource réellement demandée.
-    allowed, reason = evaluate_access(
+    allowed, reason, outcome = evaluate_access(
         ctx,
         tool="read_resource",
         resource=resource_name,
@@ -270,6 +288,20 @@ def read_resource(resource_name: str, ctx: Context) -> dict[str, str]:
             span_id=span_id,
             reason=reason,
         )
+
+        if outcome == "DENY":
+            emit_detection_event(
+                event_type="unauthorized_access",
+                event_outcome="blocked",
+                agent_id=agent_id,
+                mission_id=mission_id,
+                reason_code="RESOURCE_ACCESS_DENIED",
+                resource=resource_name,
+                source="mcp_gateway",
+                trace_id=trace_id,
+                span_id=span_id,
+            )
+
         raise ValueError(f"Gateway denied access: {reason}")
 
     content = resource_simulator.read_resource(

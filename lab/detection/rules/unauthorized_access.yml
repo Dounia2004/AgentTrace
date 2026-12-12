@@ -1,0 +1,25 @@
+title: AgentTrace - Unauthorized Resource Access
+id: 7f5f1c10-4a01-4b71-9001-000000000002
+name: unauthorized_access
+status: experimental
+description: Detects resource access denied by the AgentTrace authorization gateway.
+references:
+  - https://genai.owasp.org/
+author: AgentTrace
+date: 2026/12/12
+tags:
+  - attack.execution
+  - owasp.agentic.ASI02
+  - mitre.atlas.AML.T0053
+logsource:
+  product: agenttrace
+  service: security
+detection:
+  selection:
+    event_dataset: agenttrace.security
+    event_type: unauthorized_access
+    reason_code: RESOURCE_ACCESS_DENIED
+  condition: selection
+falsepositives:
+  - Legitimate requests blocked because of outdated mission constraints.
+level: high

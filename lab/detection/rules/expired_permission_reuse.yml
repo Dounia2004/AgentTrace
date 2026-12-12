@@ -1,0 +1,25 @@
+title: AgentTrace - Expired Permission Reuse
+id: 7f5f1c10-4a01-4b71-9001-000000000005
+name: expired_permission_reuse
+status: experimental
+description: Detects access attempts using expired or inactive delegation permissions.
+references:
+  - https://genai.owasp.org/
+author: AgentTrace
+date: 2026/12/12
+tags:
+  - attack.credential-access
+  - owasp.agentic.ASI03
+  - mitre.atlas.AML.T0091
+logsource:
+  product: agenttrace
+  service: security
+detection:
+  selection:
+    event_dataset: agenttrace.security
+    event_type: expired_permission_reuse
+    reason_code: EXPIRED_DELEGATION_REUSED
+  condition: selection
+falsepositives:
+  - Delayed requests using a delegation that has legitimately expired.
+level: high

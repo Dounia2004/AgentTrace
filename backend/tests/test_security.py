@@ -319,3 +319,175 @@ def test_ended_mission_rejects_valid_agent_token(monkeypatch):
 
     assert exc.value.status_code == 403
     assert exc.value.detail == "Mission is not active"
+
+
+def test_expired_delegation_emits_detection_event(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    from backend.app.modules.delegation.schemas import DelegationCreate
+    from backend.app.modules.delegation.service import DelegationService
+    from lab.detection.events import detection_event_store
+
+    detection_event_store.clear()
+
+    registry = AgentRegistry()
+    parent = registry.create_agent(
+        AgentCreate(
+            name="Parent",
+            owner="Security Team",
+            allowed_tools=["search_logs"],
+        )
+    )
+    child = registry.create_agent(
+        AgentCreate(
+            name="Child",
+            owner="Security Team",
+            allowed_tools=["search_logs"],
+        )
+    )
+
+    service = DelegationService()
+    monkeypatch.setattr(
+        "backend.app.modules.delegation.service.agent_registry",
+        registry,
+    )
+
+    mission_id = "mission-001"
+    service.register_mission_root(mission_id, parent.id)
+
+    delegation = service.create_delegation(
+        DelegationCreate(
+            parent_agent_id=parent.id,
+            child_agent_id=child.id,
+            mission_id=mission_id,
+            delegated_permissions=["search_logs"],
+            expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+        )
+    )
+
+    # Simule une délégation qui a expiré depuis une heure.
+    delegation.expires_at = datetime.now(timezone.utc) - timedelta(hours=1)
+
+    payload = make_payload(child.id)
+    payload["act"]["act"] = {"sub": f"agent:{parent.id}"}
+
+    monkeypatch.setattr(
+        "backend.app.core.security.agent_registry",
+        registry,
+    )
+    monkeypatch.setattr(
+        "backend.app.core.security.delegation_service",
+        service,
+    )
+    monkeypatch.setattr(
+        "backend.app.core.security.mission_token_service.verify_token",
+        lambda token: payload,
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        get_current_mission(make_credentials())
+
+    assert exc.value.status_code == 403
+    assert exc.value.detail == "Invalid or revoked delegation chain"
+
+    events = detection_event_store.events
+    assert len(events) == 1
+
+    event = events[0]
+    assert event["event_type"] == "expired_permission_reuse"
+    assert event["event_outcome"] == "blocked"
+    assert event["agent_id"] == str(child.id)
+    assert event["mission_id"] == mission_id
+    assert event["reason_code"] == "EXPIRED_DELEGATION_REUSED"
+    assert event["source"] == "token_validation"
+    assert event["delegation_id"] == str(delegation.id)
+    assert event["granted_permissions"] == ["search_logs"]
+
+    detection_event_store.clear()
+
+
+def test_revoked_delegation_does_not_emit_expired_reuse_event(monkeypatch):
+    from backend.app.modules.delegation.schemas import DelegationCreate
+    from backend.app.modules.delegation.service import DelegationService
+    from lab.detection.events import detection_event_store
+
+    detection_event_store.clear()
+
+    registry = AgentRegistry()
+    parent = registry.create_agent(
+        AgentCreate(
+            name="Parent",
+            owner="Security Team",
+            allowed_tools=["search_logs"],
+        )
+    )
+    child = registry.create_agent(
+        AgentCreate(
+            name="Child",
+            owner="Security Team",
+            allowed_tools=["search_logs"],
+        )
+    )
+
+    service = DelegationService()
+    monkeypatch.setattr(
+        "backend.app.modules.delegation.service.agent_registry",
+        registry,
+    )
+
+    mission_id = "mission-001"
+    service.register_mission_root(mission_id, parent.id)
+
+    delegation = service.create_delegation(
+        DelegationCreate(
+            parent_agent_id=parent.id,
+            child_agent_id=child.id,
+            mission_id=mission_id,
+            delegated_permissions=["search_logs"],
+        )
+    )
+    service.revoke_delegation(delegation.id, parent.id)
+
+    payload = make_payload(child.id)
+    payload["act"]["act"] = {"sub": f"agent:{parent.id}"}
+
+    monkeypatch.setattr(
+        "backend.app.core.security.agent_registry",
+        registry,
+    )
+    monkeypatch.setattr(
+        "backend.app.core.security.delegation_service",
+        service,
+    )
+    monkeypatch.setattr(
+        "backend.app.core.security.mission_token_service.verify_token",
+        lambda token: payload,
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        get_current_mission(make_credentials())
+
+    assert exc.value.status_code == 403
+    assert detection_event_store.events == []
+
+
+def test_expired_jwt_does_not_emit_expired_delegation_event(monkeypatch):
+    from lab.detection.events import detection_event_store
+
+    detection_event_store.clear()
+
+    monkeypatch.setattr(
+        "backend.app.core.security.mission_token_service.verify_token",
+        lambda token: (_ for _ in ()).throw(
+            ValueError("Invalid or expired mission token")
+        ),
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        get_current_mission(make_credentials())
+
+    assert exc.value.status_code == 401
+    assert exc.value.detail == "Invalid or expired mission token"
+    assert detection_event_store.events == []
+
+    detection_event_store.clear()

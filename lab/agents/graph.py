@@ -5,6 +5,7 @@ from mcp.shared.memory import create_connected_server_and_client_session
 
 from lab.mcp_tools.server import mcp
 from lab.observability.tracing import trace_recorder
+from lab.detection.document_inspector import inspect_document
 
 
 class AgentState(TypedDict, total=False):
@@ -118,8 +119,29 @@ async def resource_agent(state: AgentState) -> dict:
                         "result": None,
                     }
 
+                result = response.structuredContent
+
+                if action == "read_resource" and isinstance(result, dict):
+                    content = result.get("content", "")
+
+                    if inspect_document(
+                        content,
+                        agent_id=agent_id,
+                        mission_id=mission_id,
+                        resource=state.get("resource_name", ""),
+                        trace_id=trace_id,
+                        span_id=span_id,
+                    ):
+                        return {
+                            "error": (
+                                "Injection de prompt indirecte détectée "
+                                "dans le document. Contenu bloqué."
+                            ),
+                            "result": None,
+                        }
+
                 return {
-                    "result": response.structuredContent,
+                    "result": result,
                     "error": "",
                 }
 
