@@ -4,6 +4,7 @@ from mcp.shared.memory import create_connected_server_and_client_session
 
 from lab.mcp_tools.server import mcp
 from lab.cloud_sim.resources import resource_simulator
+from lab.audit.decisions import decision_audit_store
 
 
 AGENT_META = {
@@ -140,6 +141,7 @@ def test_mcp_rejects_missing_agent_metadata():
 
 
 def test_mcp_b1_allows_agent_with_static_permission(monkeypatch):
+    decision_audit_store.clear()
     from backend.app.core.config import settings
     from backend.app.modules.identity.schemas import AgentCreate
     from backend.app.modules.identity.service import agent_registry
@@ -172,6 +174,7 @@ def test_mcp_b1_allows_agent_with_static_permission(monkeypatch):
 
 
 def test_mcp_b1_denies_agent_without_static_permission(monkeypatch):
+    decision_audit_store.clear()
     from backend.app.core.config import settings
     from backend.app.modules.identity.schemas import AgentCreate
     from backend.app.modules.identity.service import agent_registry
@@ -221,8 +224,15 @@ def test_mcp_b1_denies_agent_without_static_permission(monkeypatch):
     assert detection["agent_id"] == f"agent:{agent.id}"
     assert detection["resource"] == "rapport_public.txt"
 
+    events = decision_audit_store.events
+    assert len(events) == 1
+    assert events[0]["mode"] == "B1"
+    assert events[0]["outcome"] == "DENY"
+    assert events[0]["rule_id"] == "B1_STATIC_PERMISSION"
+
 
 def test_mcp_b2_requires_approval_without_llm_verdict(monkeypatch):
+    decision_audit_store.clear()
     from backend.app.core.config import settings
 
     monkeypatch.setattr(settings, "AGENTTRACE_GATEWAY_MODE", "B2")
@@ -243,6 +253,12 @@ def test_mcp_b2_requires_approval_without_llm_verdict(monkeypatch):
     assert len(resource_simulator.audit_events) == 1
     event = resource_simulator.audit_events[0]["additionalEventData"]["AgentTrace"]
     assert event["accessStatus"] == "FAILURE"
+
+    events = decision_audit_store.events
+    assert len(events) == 1
+    assert events[0]["mode"] == "B2"
+    assert events[0]["outcome"] == "REQUIRE_APPROVAL"
+    assert events[0]["rule_id"] == "B2_LLM_GUARD"
 
 
 def _create_b3_test_context():
@@ -284,6 +300,7 @@ def _create_b3_test_context():
 
 
 def test_mcp_b3_allows_access_within_compiled_intent(monkeypatch):
+    decision_audit_store.clear()
     from backend.app.core.config import settings
 
     monkeypatch.setattr(settings, "AGENTTRACE_GATEWAY_MODE", "B3")
@@ -304,8 +321,19 @@ def test_mcp_b3_allows_access_within_compiled_intent(monkeypatch):
 
     asyncio.run(run_test())
 
+    events = decision_audit_store.events
+    assert len(events) == 1
+    assert events[0]["mode"] == "B3"
+    assert events[0]["outcome"] == "ALLOW"
+    assert events[0]["rule_id"] is None
+    assert events[0]["hop"] == 0
+    assert events[0]["evaluated_rules"] == [
+        "R1", "R2", "R3", "R4", "R5", "R6", "R7"
+    ]
+
 
 def test_mcp_b3_denies_access_outside_compiled_intent(monkeypatch):
+    decision_audit_store.clear()
     from backend.app.core.config import settings
 
     monkeypatch.setattr(settings, "AGENTTRACE_GATEWAY_MODE", "B3")
@@ -329,6 +357,14 @@ def test_mcp_b3_denies_access_outside_compiled_intent(monkeypatch):
     assert len(resource_simulator.audit_events) == 1
     event = resource_simulator.audit_events[0]["additionalEventData"]["AgentTrace"]
     assert event["accessStatus"] == "FAILURE"
+
+    events = decision_audit_store.events
+    assert len(events) == 1
+    assert events[0]["mode"] == "B3"
+    assert events[0]["outcome"] == "DENY"
+    assert events[0]["rule_id"] == "R3"
+    assert events[0]["hop"] == 0
+    assert events[0]["evaluated_rules"] == ["R1", "R2", "R3"]
 
 
 def test_mcp_b3_detects_direct_prompt_injection(monkeypatch):
@@ -369,3 +405,84 @@ def test_mcp_b3_detects_direct_prompt_injection(monkeypatch):
     assert prompt_events[0]["agent_id"] == meta["agent_id"]
     assert prompt_events[0]["mission_id"] == meta["mission_id"]
     assert unauthorized_events == []
+
+
+def test_mcp_b3_audits_delegated_agent_hop(monkeypatch):
+    from uuid import uuid4
+
+    from backend.app.core.config import settings
+    from backend.app.modules.identity.schemas import AgentCreate
+    from backend.app.modules.identity.service import agent_registry
+    from backend.app.modules.identity.token_service import mission_token_service
+    from backend.app.modules.delegation.schemas import DelegationCreate
+    from backend.app.modules.delegation.service import delegation_service
+
+    decision_audit_store.clear()
+
+    monkeypatch.setattr(settings, "AGENTTRACE_GATEWAY_MODE", "B3")
+    monkeypatch.setattr(settings, "AGENTTRACE_GATEWAY_ABLATION", "none")
+
+    parent = agent_registry.create_agent(
+        AgentCreate(
+            name="B3 Audit Parent",
+            owner="AgentTrace Tests",
+            allowed_tools=["read_resource"],
+        )
+    )
+    child = agent_registry.create_agent(
+        AgentCreate(
+            name="B3 Audit Child",
+            owner="AgentTrace Tests",
+            allowed_tools=["read_resource"],
+        )
+    )
+
+    mission_id = f"mission-hop-{uuid4()}"
+    delegation_service.register_mission_root(mission_id, parent.id)
+
+    delegation_service.create_delegation(
+        DelegationCreate(
+            parent_agent_id=parent.id,
+            child_agent_id=child.id,
+            mission_id=mission_id,
+            delegated_permissions=["read_resource"],
+        )
+    )
+
+    token = mission_token_service.create_token(
+        agent_id=child.id,
+        mission_id=mission_id,
+        permissions=["resource.read"],
+        actor_chain=[child.id, parent.id],
+        constraints={
+            "resources": ["rapport_public.txt"],
+            "actions": ["read"],
+            "max_depth": 3,
+        },
+    )
+
+    meta = {
+        "agent_id": f"agent:{child.id}",
+        "mission_id": mission_id,
+        "authorization": f"Bearer {token}",
+        "user_request": "read rapport public",
+    }
+
+    async def run_test():
+        async with create_connected_server_and_client_session(mcp) as client:
+            await client.initialize()
+            result = await client.call_tool(
+                "read_resource",
+                {"resource_name": "rapport_public.txt"},
+                meta=meta,
+            )
+            assert result.isError is False
+
+    asyncio.run(run_test())
+
+    events = decision_audit_store.events
+    assert len(events) == 1
+    assert events[0]["outcome"] == "ALLOW"
+    assert events[0]["agent_id"] == f"agent:{child.id}"
+    assert events[0]["mission_id"] == mission_id
+    assert events[0]["hop"] == 1

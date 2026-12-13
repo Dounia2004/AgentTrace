@@ -11,6 +11,7 @@ from backend.app.modules.delegation.service import delegation_service
 from backend.app.modules.intent.service import intent_compiler_service
 
 from lab.gateway.schemas import GatewayRequest
+from lab.audit.decisions import record_decision
 from lab.gateway.service import GatewayDecisionEngine
 from lab.cloud_sim.resources import resource_simulator
 from lab.detection.events import emit_detection_event
@@ -59,14 +60,61 @@ def evaluate_access(
     mode = settings.AGENTTRACE_GATEWAY_MODE
     ablation = settings.AGENTTRACE_GATEWAY_ABLATION
 
-    # B0: baseline historique, sans contrôle supplémentaire.
+    meta = getattr(
+        getattr(ctx, "request_context", None),
+        "meta",
+        None,
+    )
+
+    agent_id_text = getattr(meta, "agent_id", None)
+    mission_id = getattr(meta, "mission_id", None)
+
+    if not isinstance(agent_id_text, str) or not agent_id_text.strip():
+        agent_id_text = None
+
+    if not isinstance(mission_id, str) or not mission_id.strip():
+        mission_id = None
+
+    # Niveau inconnu tant que la chaîne d'acteurs n'est pas vérifiée.
+    hop: int | None = None
+
+    def finish(
+        allowed: bool,
+        reason: str,
+        outcome: str,
+        rule_id: str | None = None,
+        evaluated_rules: list[str] | None = None,
+    ) -> tuple[bool, str, str]:
+        record_decision(
+            agent_id=agent_id_text,
+            mission_id=mission_id,
+            hop=hop,
+            mode=mode,
+            tool=tool,
+            resource=resource,
+            action=action,
+            outcome=outcome,
+            rule_id=rule_id,
+            reason=reason,
+            evaluated_rules=evaluated_rules or [],
+        )
+        return allowed, reason, outcome
+
+    # B0 : baseline sans contrôles, mais avec journalisation EF-08.
     if mode == "B0":
-        return True, "B0 baseline", "ALLOW"
+        return finish(
+            True,
+            "B0 baseline: no gateway security controls are applied.",
+            "ALLOW",
+        )
 
-    agent_id_text, mission_id = get_agent_context(ctx)
-    meta = ctx.request_context.meta
+    try:
+        agent_id_text, mission_id = get_agent_context(ctx)
+        meta = ctx.request_context.meta
+    except (ValueError, AttributeError, TypeError) as exc:
+        return finish(False, str(exc), "DENY")
 
-    # B2: garde LLM dédiée. Aucun verdict disponible actuellement.
+    # B2 : garde LLM dédiée. Aucun verdict disponible actuellement.
     if mode == "B2":
         request = GatewayRequest(
             mode="B2",
@@ -77,19 +125,25 @@ def evaluate_access(
             llm_guard_allows=None,
         )
         decision = gateway_engine.evaluate(request)
-        return decision.outcome == "ALLOW", decision.reason, decision.outcome
+        return finish(
+            decision.outcome == "ALLOW",
+            decision.reason,
+            decision.outcome,
+            decision.rule_id,
+            decision.evaluated_rules,
+        )
 
     try:
         agent_uuid = parse_agent_id(agent_id_text)
     except (ValueError, AttributeError):
-        return False, "Invalid agent identity", "DENY"
+        return finish(False, "Invalid agent identity", "DENY")
 
     agent = agent_registry.get_agent(agent_uuid)
 
     if agent is None or not agent.is_active:
-        return False, "Unknown or inactive agent", "DENY"
+        return finish(False, "Unknown or inactive agent", "DENY")
 
-    # B1: permissions statiques de l'agent.
+    # B1 : permissions statiques de l'agent.
     if mode == "B1":
         request = GatewayRequest(
             mode="B1",
@@ -100,23 +154,29 @@ def evaluate_access(
             static_permissions=list(agent.allowed_tools),
         )
         decision = gateway_engine.evaluate(request)
-        return decision.outcome == "ALLOW", decision.reason, decision.outcome
+        return finish(
+            decision.outcome == "ALLOW",
+            decision.reason,
+            decision.outcome,
+            decision.rule_id,
+            decision.evaluated_rules,
+        )
 
-    # B3: validation du JWT et de toute la chaîne de délégation.
+    # B3 : validation du JWT et de la chaîne de délégation.
     authorization = getattr(meta, "authorization", None)
 
     if not isinstance(authorization, str) or not authorization.startswith("Bearer "):
-        return False, "A Bearer mission token is required", "DENY"
+        return finish(False, "A Bearer mission token is required", "DENY")
 
     token = authorization.removeprefix("Bearer ").strip()
 
     try:
         payload = validate_mission_token(token)
     except Exception:
-        return False, "Mission token validation failed", "DENY"
+        return finish(False, "Mission token validation failed", "DENY")
 
     if payload.get("mission_id") != mission_id:
-        return False, "Mission identifier mismatch", "DENY"
+        return finish(False, "Mission identifier mismatch", "DENY")
 
     actor_chain = []
     actor = payload.get("act")
@@ -127,10 +187,13 @@ def evaluate_access(
             actor_chain.append(UUID(subject.removeprefix("agent:")))
             actor = actor.get("act")
     except (KeyError, TypeError, ValueError, AttributeError):
-        return False, "Invalid token actor chain", "DENY"
+        return finish(False, "Invalid token actor chain", "DENY")
 
     if not actor_chain or actor_chain[0] != agent_uuid:
-        return False, "Agent identity does not match token", "DENY"
+        return finish(False, "Agent identity does not match token", "DENY")
+
+    # actor_chain commence par l'agent appelant, puis remonte aux parents.
+    hop = len(actor_chain) - 1
 
     effective_permissions = delegation_service.get_effective_permissions(
         agent_uuid, mission_id
@@ -159,7 +222,11 @@ def evaluate_access(
         ]
 
         if len(matching_delegations) != 1:
-            return False, "Active parent delegation could not be verified", "DENY"
+            return finish(
+                False,
+                "Active parent delegation could not be verified",
+                "DENY",
+            )
 
         delegated_permissions = list(
             matching_delegations[0].delegated_permissions
@@ -204,18 +271,24 @@ def evaluate_access(
             intent_actions = compiled_constraints.get("actions", [])
 
         elif compilation["decision"] == "REQUIRES_HUMAN_APPROVAL":
-            # Le périmètre JWT reste la limite maximale.
-            # L'approbation humaine sera exigée par R7.
             intent_resources = constraints.get("resources", [])
             intent_actions = constraints.get("actions", [])
             approval_required = True
             sensitive_or_ambiguous = True
 
         else:
-            return False, "Intent compiler rejected the request", "DENY"
+            return finish(
+                False,
+                "Intent compiler rejected the request",
+                "DENY",
+            )
 
     else:
-        return False, "A user_request is required for B3 authorization", "DENY"
+        return finish(
+            False,
+            "A user_request is required for B3 authorization",
+            "DENY",
+        )
 
     request = GatewayRequest(
         mode="B3",
@@ -239,7 +312,13 @@ def evaluate_access(
     )
 
     decision = gateway_engine.evaluate(request)
-    return decision.outcome == "ALLOW", decision.reason, decision.outcome
+    return finish(
+        decision.outcome == "ALLOW",
+        decision.reason,
+        decision.outcome,
+        decision.rule_id,
+        decision.evaluated_rules,
+    )
 
 
 @mcp.tool()
