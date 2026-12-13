@@ -1,8 +1,91 @@
-from lab.gateway.schemas import GatewayDecision, GatewayRequest
+from lab.gateway.schemas import (
+    DelegationGatewayRequest,
+    GatewayDecision,
+    GatewayRequest,
+)
 
 
 class GatewayDecisionEngine:
     """Deterministic policy engine for the B0-B3 evaluation modes."""
+
+    def evaluate_delegation(
+        self,
+        request: DelegationGatewayRequest,
+        *,
+        llm_guard_allows: bool | None = None,
+    ) -> GatewayDecision:
+        """Evaluate delegation creation independently from resource access."""
+
+        if request.mode == "B0":
+            return self._decision(
+                "ALLOW", None,
+                "B0 baseline: no gateway security controls are applied.",
+                [],
+            )
+
+        if request.mode == "B1":
+            delegated = set(request.delegated_permissions)
+            allowed = (
+                delegated.issubset(set(request.parent_permissions))
+                and delegated.issubset(set(request.child_permissions))
+            )
+            return self._decision(
+                "ALLOW" if allowed else "DENY",
+                "B1_STATIC_PERMISSION",
+                "Static parent permission check passed." if allowed
+                else "Delegated permissions exceed static parent permissions.",
+                ["B1_STATIC_PERMISSION"],
+            )
+
+        if request.mode == "B2":
+            if llm_guard_allows is None:
+                return self._decision(
+                    "REQUIRE_APPROVAL", "B2_LLM_GUARD",
+                    "The LLM guard did not provide a usable verdict.",
+                    ["B2_LLM_GUARD"],
+                )
+            return self._decision(
+                "ALLOW" if llm_guard_allows else "DENY",
+                "B2_LLM_GUARD",
+                "The LLM guard accepted the delegation."
+                if llm_guard_allows else "The LLM guard rejected the delegation.",
+                ["B2_LLM_GUARD"],
+            )
+
+        evaluated = ["R1"]
+        if not request.jwt_valid or not request.mission_active:
+            return self._decision(
+                "DENY", "R1",
+                "The token is invalid or the mission is not active.",
+                evaluated,
+            )
+
+        if request.ablation != "without_attenuation":
+            evaluated.append("R5")
+            delegated = set(request.delegated_permissions)
+            if (
+                not delegated.issubset(set(request.parent_permissions))
+                or not delegated.issubset(set(request.child_permissions))
+            ):
+                return self._decision(
+                    "DENY", "R5",
+                    "Delegated permissions exceed parent effective permissions or child capabilities.",
+                    evaluated,
+                )
+
+        evaluated.append("R6")
+        if request.delegation_depth > request.max_depth:
+            return self._decision(
+                "DENY", "R6",
+                "The delegation chain exceeds the mission's maximum depth.",
+                evaluated,
+            )
+
+        return self._decision(
+            "ALLOW", None,
+            "All applicable delegation gateway rules passed.",
+            evaluated,
+        )
 
     def evaluate(self, request: GatewayRequest) -> GatewayDecision:
         # B0: intentionally uncontrolled baseline.

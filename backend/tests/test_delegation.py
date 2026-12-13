@@ -1929,3 +1929,93 @@ def test_delegation_escalation_emits_detection_event(setup_delegation):
     assert event["source"] == "delegation_service"
     assert event["requested_permissions"] == ["s3.list"]
     assert event["granted_permissions"] == ["s3.read"]
+
+
+def test_create_delegation_http_b3_allows_and_audits(
+    setup_delegation, monkeypatch
+):
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+    from lab.audit.decisions import decision_audit_store
+
+    _, service, parent, child = setup_delegation
+
+    monkeypatch.setattr(
+        "backend.app.modules.delegation.routes.delegation_service",
+        service,
+    )
+    monkeypatch.setattr(
+        "backend.app.modules.delegation.routes.settings.AGENTTRACE_GATEWAY_MODE",
+        "B3",
+    )
+    monkeypatch.setattr(
+        "backend.app.modules.delegation.routes.settings.AGENTTRACE_GATEWAY_ABLATION",
+        "none",
+    )
+
+    decision_audit_store.clear()
+
+    client = TestClient(app)
+    response = client.post(
+        "/delegations/",
+        headers=_auth_headers(parent.id),
+        json={
+            "parent_agent_id": str(parent.id),
+            "child_agent_id": str(child.id),
+            "mission_id": "mission-test-001",
+            "delegated_permissions": ["s3.read"],
+        },
+    )
+
+    assert response.status_code == 201
+
+    events = decision_audit_store.events
+    assert len(events) == 1
+    assert events[0]["mode"] == "B3"
+    assert events[0]["tool"] == "delegation.create"
+    assert events[0]["outcome"] == "ALLOW"
+
+    decision_audit_store.clear()
+
+
+def test_create_delegation_http_b2_requires_approval(
+    setup_delegation, monkeypatch
+):
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+    from lab.audit.decisions import decision_audit_store
+
+    _, service, parent, child = setup_delegation
+
+    monkeypatch.setattr(
+        "backend.app.modules.delegation.routes.delegation_service",
+        service,
+    )
+    monkeypatch.setattr(
+        "backend.app.modules.delegation.routes.settings.AGENTTRACE_GATEWAY_MODE",
+        "B2",
+    )
+
+    decision_audit_store.clear()
+
+    client = TestClient(app)
+    response = client.post(
+        "/delegations/",
+        headers=_auth_headers(parent.id),
+        json={
+            "parent_agent_id": str(parent.id),
+            "child_agent_id": str(child.id),
+            "mission_id": "mission-test-001",
+            "delegated_permissions": ["s3.read"],
+        },
+    )
+
+    assert response.status_code == 409
+    assert "human approval" in response.json()["detail"].lower()
+
+    events = decision_audit_store.events
+    assert len(events) == 1
+    assert events[0]["mode"] == "B2"
+    assert events[0]["outcome"] == "REQUIRE_APPROVAL"
+
+    decision_audit_store.clear()

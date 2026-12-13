@@ -76,3 +76,35 @@ class GatewayDecision(BaseModel):
     rule_id: str | None = None
     reason: str
     evaluated_rules: list[str] = Field(default_factory=list)
+
+
+class DelegationGatewayRequest(BaseModel):
+    """Trusted context for evaluating a delegation creation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: GatewayMode
+    ablation: GatewayAblation = "none"
+
+    jwt_valid: bool = False
+    mission_active: bool = False
+
+    parent_permissions: list[str] = Field(default_factory=list)
+    child_permissions: list[str] = Field(default_factory=list)
+    delegated_permissions: list[str] = Field(default_factory=list)
+
+    delegation_depth: int = Field(default=0, ge=0)
+    max_depth: int = Field(default=3, ge=0)
+
+    @field_validator(
+        "parent_permissions",
+        "child_permissions",
+        "delegated_permissions",
+    )
+    @classmethod
+    def validate_permission_lists(cls, values):
+        if any(not isinstance(value, str) or not value.strip() for value in values):
+            raise ValueError("Permission values must be non-empty strings")
+        if len(values) != len(set(values)):
+            raise ValueError("Duplicate permission values are not allowed")
+        return values

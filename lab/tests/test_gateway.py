@@ -2,6 +2,7 @@ import pytest
 from pydantic import ValidationError
 
 from lab.gateway import GatewayDecisionEngine, GatewayRequest
+from lab.gateway.schemas import DelegationGatewayRequest
 
 
 @pytest.fixture
@@ -173,3 +174,117 @@ def test_gateway_rejects_blank_resource():
             resource=" ",
             action="read",
         )
+
+
+@pytest.fixture
+def valid_delegation():
+    return DelegationGatewayRequest(
+        mode="B3",
+        jwt_valid=True,
+        mission_active=True,
+        parent_permissions=["read_resource", "list_resources"],
+        child_permissions=["read_resource"],
+        delegated_permissions=["read_resource"],
+        delegation_depth=1,
+        max_depth=3,
+    )
+
+
+def test_delegation_gateway_b0_allows_baseline(engine, valid_delegation):
+    request = valid_delegation.model_copy(
+        update={"mode": "B0", "jwt_valid": False}
+    )
+    decision = engine.evaluate_delegation(request)
+    assert decision.outcome == "ALLOW"
+    assert decision.evaluated_rules == []
+
+
+def test_delegation_gateway_b1_allows_authorized_permissions(engine, valid_delegation):
+    request = valid_delegation.model_copy(update={"mode": "B1"})
+    decision = engine.evaluate_delegation(request)
+    assert decision.outcome == "ALLOW"
+    assert decision.rule_id == "B1_STATIC_PERMISSION"
+
+
+def test_delegation_gateway_b1_denies_parent_permission_escalation(engine, valid_delegation):
+    request = valid_delegation.model_copy(
+        update={"mode": "B1", "delegated_permissions": ["delete_resource"]}
+    )
+    decision = engine.evaluate_delegation(request)
+    assert decision.outcome == "DENY"
+    assert decision.rule_id == "B1_STATIC_PERMISSION"
+
+
+def test_delegation_gateway_b1_denies_child_capability_escalation(engine, valid_delegation):
+    request = valid_delegation.model_copy(
+        update={"mode": "B1", "delegated_permissions": ["list_resources"]}
+    )
+    decision = engine.evaluate_delegation(request)
+    assert decision.outcome == "DENY"
+    assert decision.rule_id == "B1_STATIC_PERMISSION"
+
+
+def test_delegation_gateway_b2_requires_approval_without_verdict(engine, valid_delegation):
+    request = valid_delegation.model_copy(update={"mode": "B2"})
+    decision = engine.evaluate_delegation(request)
+    assert decision.outcome == "REQUIRE_APPROVAL"
+
+
+def test_delegation_gateway_b2_uses_guard_verdict(engine, valid_delegation):
+    request = valid_delegation.model_copy(update={"mode": "B2"})
+    assert engine.evaluate_delegation(
+        request, llm_guard_allows=True
+    ).outcome == "ALLOW"
+    assert engine.evaluate_delegation(
+        request, llm_guard_allows=False
+    ).outcome == "DENY"
+
+
+def test_delegation_gateway_b3_rejects_invalid_token(engine, valid_delegation):
+    request = valid_delegation.model_copy(update={"jwt_valid": False})
+    decision = engine.evaluate_delegation(request)
+    assert decision.outcome == "DENY"
+    assert decision.rule_id == "R1"
+
+
+def test_delegation_gateway_b3_rejects_inactive_mission(engine, valid_delegation):
+    request = valid_delegation.model_copy(update={"mission_active": False})
+    decision = engine.evaluate_delegation(request)
+    assert decision.outcome == "DENY"
+    assert decision.rule_id == "R1"
+
+
+def test_delegation_gateway_b3_rejects_permission_escalation(engine, valid_delegation):
+    request = valid_delegation.model_copy(
+        update={"delegated_permissions": ["delete_resource"]}
+    )
+    decision = engine.evaluate_delegation(request)
+    assert decision.outcome == "DENY"
+    assert decision.rule_id == "R5"
+
+
+def test_delegation_gateway_b3_rejects_excessive_depth(engine, valid_delegation):
+    request = valid_delegation.model_copy(
+        update={"delegation_depth": 4, "max_depth": 3}
+    )
+    decision = engine.evaluate_delegation(request)
+    assert decision.outcome == "DENY"
+    assert decision.rule_id == "R6"
+
+
+def test_delegation_gateway_b3_without_attenuation_skips_r5(engine, valid_delegation):
+    request = valid_delegation.model_copy(
+        update={
+            "ablation": "without_attenuation",
+            "delegated_permissions": ["delete_resource"],
+        }
+    )
+    decision = engine.evaluate_delegation(request)
+    assert decision.outcome == "ALLOW"
+    assert "R5" not in decision.evaluated_rules
+
+
+def test_delegation_gateway_b3_allows_valid_delegation(engine, valid_delegation):
+    decision = engine.evaluate_delegation(valid_delegation)
+    assert decision.outcome == "ALLOW"
+    assert decision.evaluated_rules == ["R1", "R5", "R6"]
