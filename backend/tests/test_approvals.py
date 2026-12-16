@@ -126,3 +126,37 @@ def test_resolving_unknown_approval_raises_not_found(registry):
             reviewer_id="configured-human-reviewer",
             resolution_reason="Reviewed",
         )
+
+
+def test_approval_stores_exact_mcp_operation(registry):
+    approval = registry.create(
+        mission_id="mission-mcp",
+        user_request="Read the public report",
+        reason="Human approval required",
+        agent_id="agent:123",
+        tool="read_resource",
+        resource="rapport_public.txt",
+        action="read",
+    )
+
+    stored = registry.get(approval.approval_id)
+
+    assert stored.mission_id == "mission-mcp"
+    assert stored.agent_id == "agent:123"
+    assert stored.tool == "read_resource"
+    assert stored.resource == "rapport_public.txt"
+    assert stored.action == "read"
+    assert stored.status == "PENDING"
+
+
+def test_legacy_approval_has_no_mcp_operation(registry):
+    approval = registry.create(
+        mission_id="mission-legacy",
+        user_request="Read the finance report",
+        reason="Human approval required",
+    )
+
+    assert approval.agent_id is None
+    assert approval.tool is None
+    assert approval.resource is None
+    assert approval.action is None

@@ -12,6 +12,10 @@ class ApprovalRecord(BaseModel):
 
     approval_id: str
     mission_id: str
+    agent_id: str | None = None
+    tool: str | None = None
+    resource: str | None = None
+    action: str | None = None
     user_request: str
     reason: str
     status: ApprovalStatus

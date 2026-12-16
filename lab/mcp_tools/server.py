@@ -9,6 +9,7 @@ from backend.app.core.security import validate_mission_token
 from backend.app.modules.identity.service import agent_registry
 from backend.app.modules.delegation.service import delegation_service
 from backend.app.modules.intent.service import intent_compiler_service
+from backend.app.modules.approvals.service import approval_registry, ApprovalNotFoundError
 
 from lab.gateway.schemas import GatewayRequest
 from lab.audit.decisions import record_decision
@@ -290,6 +291,66 @@ def evaluate_access(
             "DENY",
         )
 
+    # R7 : retrouver une approbation existante ou en créer une.
+    approval_status = None
+    approval_id = (
+        meta.get("approval_id")
+        if isinstance(meta, dict)
+        else getattr(meta, "approval_id", None)
+    )
+
+    if approval_required or sensitive_or_ambiguous:
+        if approval_id is not None:
+            try:
+                approval = approval_registry.get(str(approval_id))
+            except ApprovalNotFoundError:
+                return finish(
+                    False,
+                    "Unknown approval identifier",
+                    "DENY",
+                    "R7",
+                    ["R1", "R2", "R3", "R4", "R5", "R6", "R7"],
+                )
+
+            expected_context = (
+                mission_id,
+                agent_id_text,
+                tool,
+                resource,
+                action,
+                user_request,
+            )
+            actual_context = (
+                approval.mission_id,
+                approval.agent_id,
+                approval.tool,
+                approval.resource,
+                approval.action,
+                approval.user_request,
+            )
+
+            if actual_context != expected_context:
+                return finish(
+                    False,
+                    "Approval context does not match this MCP operation",
+                    "DENY",
+                    "R7",
+                    ["R1", "R2", "R3", "R4", "R5", "R6", "R7"],
+                )
+
+            approval_status = approval.status
+        else:
+            approval = approval_registry.create(
+                mission_id=mission_id,
+                agent_id=agent_id_text,
+                tool=tool,
+                resource=resource,
+                action=action,
+                user_request=user_request,
+                reason="R7 requires human approval before MCP execution.",
+            )
+            approval_id = approval.approval_id
+
     request = GatewayRequest(
         mode="B3",
         ablation=ablation,
@@ -308,13 +369,21 @@ def evaluate_access(
         delegation_depth=len(actor_chain) - 1,
         max_depth=max_depth,
         approval_required=approval_required,
+        approval_status=approval_status,
         sensitive_or_ambiguous=sensitive_or_ambiguous,
     )
 
     decision = gateway_engine.evaluate(request)
+
+    decision_reason = decision.reason
+    if decision.outcome == "REQUIRE_APPROVAL" and approval_id:
+        decision_reason = (
+            f"{decision.reason} approval_id={approval_id}"
+        )
+
     return finish(
         decision.outcome == "ALLOW",
-        decision.reason,
+        decision_reason,
         decision.outcome,
         decision.rule_id,
         decision.evaluated_rules,

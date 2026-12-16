@@ -486,3 +486,141 @@ def test_mcp_b3_audits_delegated_agent_hop(monkeypatch):
     assert events[0]["agent_id"] == f"agent:{child.id}"
     assert events[0]["mission_id"] == mission_id
     assert events[0]["hop"] == 1
+
+
+def test_mcp_b3_requires_and_validates_human_approval(monkeypatch):
+    from backend.app.core.config import settings
+    from backend.app.modules.approvals.service import approval_registry
+    from backend.app.modules.intent.service import intent_compiler_service
+
+    monkeypatch.setattr(settings, "AGENTTRACE_GATEWAY_MODE", "B3")
+    monkeypatch.setattr(settings, "AGENTTRACE_GATEWAY_ABLATION", "none")
+
+    monkeypatch.setattr(
+        intent_compiler_service,
+        "compile",
+        lambda **kwargs: {"decision": "REQUIRES_HUMAN_APPROVAL"},
+    )
+
+    created = {}
+    original_create = approval_registry.create
+
+    def capture_approval(**kwargs):
+        approval = original_create(**kwargs)
+        created["approval_id"] = approval.approval_id
+        return approval
+
+    monkeypatch.setattr(approval_registry, "create", capture_approval)
+
+    meta = _create_b3_test_context()
+
+    async def call_resource(metadata, resource):
+        async with create_connected_server_and_client_session(mcp) as client:
+            await client.initialize()
+            return await client.call_tool(
+                "read_resource",
+                {"resource_name": resource},
+                meta=metadata,
+            )
+
+    first_result = asyncio.run(
+        call_resource(meta, "rapport_public.txt")
+    )
+
+    assert first_result.isError is True
+
+    error_text = "\n".join(
+        item.text
+        for item in first_result.content
+        if hasattr(item, "text")
+    )
+
+    assert "approval_id=" in error_text
+
+    approval_id_from_response = (
+        error_text.split("approval_id=", 1)[1].split()[0]
+    )
+
+    assert approval_id_from_response == created["approval_id"]
+    approval_id = approval_id_from_response
+
+    pending = approval_registry.get(approval_id)
+    assert pending.status == "PENDING"
+    assert pending.agent_id == meta["agent_id"]
+    assert pending.tool == "read_resource"
+    assert pending.resource == "rapport_public.txt"
+    assert pending.action == "read"
+
+    approval_registry.resolve(
+        approval_id=approval_id,
+        decision="APPROVED",
+        reviewer_id="human-reviewer",
+        resolution_reason="Approved for this exact operation",
+    )
+
+    approved_meta = {**meta, "approval_id": approval_id}
+
+    mismatched_result = asyncio.run(
+        call_resource(approved_meta, "confidentiel.txt")
+    )
+    assert mismatched_result.isError is True
+
+    valid_result = asyncio.run(
+        call_resource(approved_meta, "rapport_public.txt")
+    )
+    assert valid_result.isError is False
+    assert valid_result.structuredContent["resource"] == "rapport_public.txt"
+
+
+def test_mcp_b3_rejects_pending_rejected_and_unknown_approvals(monkeypatch):
+    from backend.app.core.config import settings
+    from backend.app.modules.approvals.service import approval_registry
+    from backend.app.modules.intent.service import intent_compiler_service
+
+    monkeypatch.setattr(settings, "AGENTTRACE_GATEWAY_MODE", "B3")
+    monkeypatch.setattr(settings, "AGENTTRACE_GATEWAY_ABLATION", "none")
+    monkeypatch.setattr(
+        intent_compiler_service,
+        "compile",
+        lambda **kwargs: {"decision": "REQUIRES_HUMAN_APPROVAL"},
+    )
+
+    meta = _create_b3_test_context()
+
+    def create_approval():
+        return approval_registry.create(
+            mission_id=meta["mission_id"],
+            agent_id=meta["agent_id"],
+            tool="read_resource",
+            resource="rapport_public.txt",
+            action="read",
+            user_request=meta["user_request"],
+            reason="R7 test approval",
+        )
+
+    pending = create_approval()
+
+    rejected = create_approval()
+    approval_registry.resolve(
+        approval_id=rejected.approval_id,
+        decision="REJECTED",
+        reviewer_id="human-reviewer",
+        resolution_reason="Rejected for testing",
+    )
+
+    async def call_with_approval(approval_id):
+        async with create_connected_server_and_client_session(mcp) as client:
+            await client.initialize()
+            return await client.call_tool(
+                "read_resource",
+                {"resource_name": "rapport_public.txt"},
+                meta={**meta, "approval_id": approval_id},
+            )
+
+    pending_result = asyncio.run(call_with_approval(pending.approval_id))
+    rejected_result = asyncio.run(call_with_approval(rejected.approval_id))
+    unknown_result = asyncio.run(call_with_approval("unknown-approval-id"))
+
+    assert pending_result.isError is True
+    assert rejected_result.isError is True
+    assert unknown_result.isError is True

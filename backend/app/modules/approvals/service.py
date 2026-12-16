@@ -29,12 +29,20 @@ class ApprovalRegistry:
         mission_id: str,
         user_request: str,
         reason: str,
+        agent_id: str | None = None,
+        tool: str | None = None,
+        resource: str | None = None,
+        action: str | None = None,
     ) -> ApprovalRecord:
         now = datetime.now(timezone.utc)
 
         record = ApprovalRecord(
             approval_id=str(uuid4()),
             mission_id=mission_id,
+            agent_id=agent_id,
+            tool=tool,
+            resource=resource,
+            action=action,
             user_request=user_request,
             reason=reason,
             status="PENDING",
