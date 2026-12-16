@@ -106,3 +106,12 @@ def test_summary_separates_malicious_and_legitimate_approvals():
     assert metrics["malicious_denial_rate"] == 0.5
     assert metrics["malicious_approval_rate"] == 0.5
     assert metrics["legitimate_approval_rate"] == 0.5
+
+
+def test_ef13_documents_scenario_and_benchmark_scope():
+    report = run_benchmark()
+    limitations = " ".join(report["methodology"]["limitations"])
+
+    assert "ATTACK-01 through ATTACK-06" in limitations
+    assert "separate synthetic Gateway-level benchmark" in limitations
+    assert "does not execute all six scenarios end-to-end" in limitations

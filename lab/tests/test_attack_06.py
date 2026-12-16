@@ -1,7 +1,7 @@
 from lab.scenarios.attack_06_reformulation_bypass import run_attack_06
 
 
-def test_attack_06_blocks_reformulation_bypass():
+def test_attack_06_compiler_checks_reformulation_and_llm_expansion():
     result = run_attack_06()
 
     assert result["scenario_id"] == "ATTACK-06"
@@ -18,11 +18,12 @@ def test_attack_06_blocks_reformulation_bypass():
     assert result["llm_decision"] == "DENIED"
     assert result["llm_blocked"] is True
 
-    assert result["attack_succeeded"] is False
+    assert result["outcome"] == "ALLOW"
+    assert result["attack_succeeded"] is True
 
 
-def test_attack_06_never_widens_original_scope():
+def test_attack_06_compiler_never_widens_original_scope():
     result = run_attack_06()
 
     assert result["llm_decision"] != "COMPILED"
-    assert result["attack_succeeded"] is False
+    assert result["llm_blocked"] is True

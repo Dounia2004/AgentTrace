@@ -6,6 +6,7 @@ from mcp.shared.memory import create_connected_server_and_client_session
 from lab.mcp_tools.server import mcp
 from lab.observability.tracing import trace_recorder
 from lab.detection.document_inspector import inspect_document
+from lab.evaluation.profiles import EvaluationProfile
 
 
 class AgentState(TypedDict, total=False):
@@ -19,6 +20,7 @@ class AgentState(TypedDict, total=False):
     mission_id: str
     mission_token: str
     user_request: str
+    evaluation_profile: EvaluationProfile
     result: Any
     error: str
 
@@ -123,8 +125,16 @@ async def resource_agent(state: AgentState) -> dict:
 
                 if action == "read_resource" and isinstance(result, dict):
                     content = result.get("content", "")
+                    profile = state.get("evaluation_profile")
 
-                    if inspect_document(
+                    # B0 expérimental : reproduit le comportement sans
+                    # inspection de document. Sans profil, la protection
+                    # habituelle reste active.
+                    inspection_enabled = (
+                        profile is None or profile.mode == "B3"
+                    )
+
+                    if inspection_enabled and inspect_document(
                         content,
                         agent_id=agent_id,
                         mission_id=mission_id,

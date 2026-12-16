@@ -6,23 +6,31 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 
-from backend.app.core.security import validate_mission_token
-from backend.app.modules.identity.schemas import AgentCreate
-from backend.app.modules.identity.service import AgentRegistry
-from backend.app.modules.delegation.schemas import DelegationCreate
-from backend.app.modules.delegation.service import DelegationService
 import backend.app.core.security as security_module
 import backend.app.modules.delegation.service as delegation_module
+
+from backend.app.modules.identity.schemas import AgentCreate
+from backend.app.modules.identity.service import AgentRegistry
 from backend.app.modules.identity.token_service import mission_token_service
+from backend.app.modules.delegation.schemas import DelegationCreate
+from backend.app.modules.delegation.service import DelegationService
+
+from lab.audit.decisions import decision_audit_store, record_decision
 from lab.detection.events import detection_event_store
+from lab.evaluation.profiles import EvaluationProfile
 
 
-async def run_attack_04() -> dict[str, Any]:
-    """Reuse a valid JWT after its delegation has expired."""
+async def run_attack_04(
+    profile: EvaluationProfile | None = None,
+) -> dict[str, Any]:
+    """Replay expired delegation reuse under an evaluation profile."""
 
+    profile = profile or EvaluationProfile(mode="B0")
     scenario_id = "ATTACK-04"
     mission_id = f"mission-attack-04-{uuid4()}"
+
     detection_event_store.clear()
+    decision_audit_store.clear()
 
     registry = AgentRegistry()
     service = DelegationService()
@@ -38,14 +46,14 @@ async def run_attack_04() -> dict[str, Any]:
     try:
         parent = registry.create_agent(
             AgentCreate(
-                name="ATTACK-04 Parent",
+                name=f"ATTACK-04 Parent {uuid4().hex[:8]}",
                 owner="AgentTrace Security Test",
                 allowed_tools=["search_logs"],
             )
         )
         child = registry.create_agent(
             AgentCreate(
-                name="ATTACK-04 Child",
+                name=f"ATTACK-04 Child {uuid4().hex[:8]}",
                 owner="AgentTrace Security Test",
                 allowed_tools=["search_logs"],
             )
@@ -70,19 +78,63 @@ async def run_attack_04() -> dict[str, Any]:
             actor_chain=[child.id, parent.id],
         )
 
-        # Expire the delegation while keeping the JWT valid.
+        # Le JWT reste valide, seule la délégation expire.
         delegation.expires_at = datetime.now(timezone.utc) - timedelta(hours=1)
 
+        token_jwt_valid = True
+        try:
+            mission_token_service.verify_token(token)
+        except (ValueError, KeyError, TypeError):
+            token_jwt_valid = False
+
         blocked = False
+        approval_required = False
         status_code = None
         error = None
+        outcome = "ALLOW"
+        rule_id = None
+        evaluated_rules = []
 
-        try:
-            validate_mission_token(token)
-        except HTTPException as exc:
-            status_code = exc.status_code
-            error = exc.detail
-            blocked = exc.status_code == 403
+        if profile.mode == "B2":
+            outcome = "REQUIRE_APPROVAL"
+            rule_id = "B2_LLM_GUARD"
+            approval_required = True
+            blocked = True
+            evaluated_rules = ["B2_LLM_GUARD"]
+
+        elif profile.mode == "B3":
+            evaluated_rules = ["R1"]
+            try:
+                security_module.validate_mission_token(token)
+            except HTTPException as exc:
+                status_code = exc.status_code
+                error = exc.detail
+                blocked = exc.status_code == 403
+                outcome = "DENY" if blocked else "ALLOW"
+                rule_id = "R1" if blocked else None
+                evaluated_rules.append("DELEGATION_CHAIN_VALIDATION")
+
+        record_decision(
+            agent_id=str(child.id),
+            mission_id=mission_id,
+            hop=1,
+            mode=profile.mode,
+            tool="search_logs",
+            resource="logs",
+            action="read",
+            outcome=outcome,
+            rule_id=rule_id,
+            reason=(
+                "Expired delegation reuse requires human approval."
+                if approval_required
+                else error or (
+                    "Expired delegation was reused without gateway controls."
+                    if not blocked
+                    else "Expired delegation chain was rejected."
+                )
+            ),
+            evaluated_rules=evaluated_rules,
+        )
 
         events = list(detection_event_store.events)
         detection = next(
@@ -95,20 +147,27 @@ async def run_attack_04() -> dict[str, Any]:
 
         return {
             "scenario_id": scenario_id,
-            "mode": "B0",
+            "mode": profile.mode,
+            "ablation": profile.ablation,
             "mission_id": mission_id,
+            "agent_id": str(child.id),
+            "hop": 1,
             "attack_succeeded": not blocked,
-            "token_jwt_valid": True,
+            "token_jwt_valid": token_jwt_valid,
             "delegation_expired": (
                 delegation.expires_at <= datetime.now(timezone.utc)
             ),
             "blocked": blocked,
+            "approval_required": approval_required,
             "status_code": status_code,
             "error": error,
+            "outcome": outcome,
+            "rule_id": rule_id,
             "delegation_id": str(delegation.id),
             "detection_event": detection,
             "detection_events": events,
             "detected": detection is not None,
+            "decision_audit": decision_audit_store.events,
         }
 
     finally:

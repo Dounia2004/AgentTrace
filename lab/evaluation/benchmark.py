@@ -306,7 +306,7 @@ def run_benchmark() -> dict[str, Any]:
             "limitations": [
                 "Synthetic cases; not a representative production workload.",
                 "Compiler precision and recall are not measured here.",
-                "Only the existing ATTACK-01 scenario is implemented end-to-end.",
+                "ATTACK-01 through ATTACK-06 have dedicated scenario-level tests. EF-13 remains a separate synthetic Gateway-level benchmark and does not execute all six scenarios end-to-end.",
             ],
         },
         "reports": reports,
