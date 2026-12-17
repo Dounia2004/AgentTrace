@@ -72,7 +72,7 @@ def _verify_agent_chains(
 
     for chain in chains:
         try:
-            agent_ids = [UUID(agent_id) for agent_id in chain]
+            agent_ids = [UUID(agent_id.removeprefix("agent:")) for agent_id in chain]
         except (ValueError, TypeError, AttributeError):
             unverified.append(chain)
             continue

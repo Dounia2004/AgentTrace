@@ -232,3 +232,16 @@ def test_ef12_does_not_attribute_unmatched_event():
 
     assert result["correlations"] == []
     assert result["incidents"] == []
+
+
+def test_chain_verification_accepts_agent_prefix():
+    import networkx as nx
+    from uuid import uuid4
+
+    from lab.observability.correlation import _verify_agent_chains
+
+    parent, child = uuid4(), uuid4()
+    graph = nx.DiGraph([(parent, child)])
+    chain = [f"agent:{parent}", f"agent:{child}"]
+
+    assert _verify_agent_chains([chain], graph) == ([chain], [])
