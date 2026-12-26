@@ -154,7 +154,10 @@ The optional LLM features use a local Ollama instance. Configure it with
 `AGENTTRACE_OLLAMA_URL` (default `http://172.29.32.1:11434`) and
 `AGENTTRACE_OLLAMA_MODEL` (default `qwen2.5:1.5b`). When Ollama is unreachable,
 the explanation endpoint returns `503` and the rest of the console keeps
-working.
+working. In M3, `mode="llm"` only lets the model propose candidates from the
+mission JWT; deterministic validation still enforces scope, resources and
+actions (out-of-scope proposals are denied) and an unavailable or invalid
+proposal becomes `REQUIRES_HUMAN_APPROVAL`.
 
 ## Run tests
 
@@ -168,6 +171,9 @@ working.
 - The B3 tests call the real OPA service (`OPA_URL`, default
   `http://127.0.0.1:8181`): start it with `docker compose up -d opa` first.
   `lab/tests/test_opa_parity.py` skips automatically when OPA is unreachable.
+- `AGENTTRACE_OLLAMA_LIVE_TESTS=1 pytest -q backend/tests/test_intent_llm_live.py`
+  exercises `mode="llm"` against the real local Ollama model (skipped by
+  default).
 
 ## Security configuration
 
