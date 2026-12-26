@@ -17,7 +17,7 @@ detects abusive behaviour, and reconstructs verifiable evidence for each mission
 | Execution | MCP tools (`list_resources`, `read_resource`, `write_resource`), simulated S3 resources (`cloud-sim`) and CloudTrail-format audit events (`GetObject` / `PutObject`), human approval workflow | `lab/cloud_sim/`, `lab/agents/graph.py`, `backend/app/modules/approvals/` |
 | M4 - Detection | Five Sigma rules mapped to OWASP/ATLAS (excessive permissions, unauthorized access, delegation escalation, prompt injection, expired permission reuse); mappings exposed by `/monitoring/rules` and alerts | `lab/detection/` |
 | Audit & forensics | OpenTelemetry spans, decision journal, detections and CloudTrail events persisted in PostgreSQL; mission-scoped correlation, agent-chain verification, scope incidents; optional local-LLM incident explanation (advisory only, never decides) | `lab/observability/`, `lab/audit/`, `lab/forensics/` |
-| M6 - Forensic dashboard | Read-only SOC console: panoramic 5-lane mission scene (evidence-driven replay), mission registry, approvals, alerts enriched with Sigma rules, delegation topology, evidence timeline, incident view with responsible agent/hop, anomalies and evidence | `dashboard/app.py` (Streamlit), `dashboard/panorama.py`, `lab/forensics/dashboard.html` |
+| M6 - Forensic dashboard | Read-only SOC single-page live attack view: auto-refreshing panoramic 5-lane mission scene, attack KPIs, clickable evidence panel and proof chronology; mission registry, approvals, alerts enriched with Sigma rules, delegation topology and incident attribution exposed by the monitoring API | `dashboard/app.py` (Streamlit), `dashboard/panorama.py`, `lab/forensics/dashboard.html` |
 
 Decisions are deterministic: `ALLOW` executes and is audited, `REQUIRE_APPROVAL`
 waits for a human, `DENY` blocks, logs and raises an M4 alert. The LLM never
@@ -64,7 +64,7 @@ Pandas/Plotly, Pytest.
    |---|---|---|
    | `agenttrace-api` | http://127.0.0.1:8000 (docs: `/docs`) | Runs in mode B3 with OPA at `http://opa:8181`, persists evidence to PostgreSQL |
    | `opa` | http://127.0.0.1:8181 | Loads `lab/gateway/policies/agenttrace.rego` |
-   | `agenttrace-dashboard` | http://127.0.0.1:8502 | Streamlit SOC console, authenticated with `AGENTTRACE_MONITORING_TOKEN` |
+   | `agenttrace-dashboard` | http://127.0.0.1:8502 | Streamlit live attack view, auto-refresh every 2s by default, authenticated with `AGENTTRACE_MONITORING_TOKEN` |
    | `postgres` | internal only | Data volume `pgdata` (decision_log, detection_events, cloudtrail_events, otel_spans) |
 
 The API container runs with `AGENTTRACE_DEMO_MODE=true` to expose the local
@@ -114,12 +114,16 @@ is the mission forensic report: the M2 graph has 3 nodes and 2 active edges,
 the observed agent chain is verified against the delegation graph, the
 level-2 decision is `ALLOW` at hop 2, CloudTrail records `GetObject` `SUCCESS`
 with no incident, and `scope_escalation_blocked` is `true` (a token exchange
-requesting wider scope is rejected). The mission appears in the SOC console
-under `FLEET / TOPOLOGY` with its M2 graph.
+requesting wider scope is rejected). The mission becomes the selected mission
+in the dashboard and its M2 graph is shown in the panorama.
 
-### Panoramic mission view (SOC dashboard)
+### Live attack view (SOC dashboard)
 
-The default `PANORAMA` tab renders one scene in five lanes connected by arrows:
+The dashboard is a single page focused on the attack in progress, without
+tabbed phases or replay controls. It keeps the essential elements: header,
+mission selector in the sidebar (newest mission selected automatically when a
+new mission arrives), compact attack KPIs, and one panoramic scene in five
+lanes connected by arrows:
 
 1. Intention and identity: user → M3 intent compiler → M1 agent registry / mission token.
 2. Delegation: main agent → sub-agent A → sub-agent B, with the token level on every hop.
@@ -131,12 +135,16 @@ The scene is driven only by persisted mission evidence. Nodes and arrows light
 up in the real timestamp order, a node with no evidence stays grey and is never
 animated for decoration, and the responsible agent turns red when its
 attribution is reached. Clicking any node or arrow shows its evidence (raw
-payload, fields and timestamps). The `REJOUER` controls and time slider replay
-the mission step by step for live commentary; timeline states (for example
-`PENDING` → `APPROVED` for human validation, or `ÉVALUATION` → verdict for the
-gateway) reflect only events up to the current cursor. The other tabs remain
-available for fleet topology, agent inspection, trace replay, incidents and
-approvals.
+payload, fields and timestamps), and the proof chronology stream lists events
+in timestamp order. Temporal facts such as `PENDING` → `APPROVED` for human
+validation or `ÉVALUATION` → verdict for the gateway reflect the actual
+evidence timeline.
+
+The page refreshes automatically: a live fragment polls the monitoring API
+(default every 2 seconds, configurable with
+`AGENTTRACE_DASHBOARD_REFRESH_SECONDS`) and reruns the view only when mission
+evidence, alerts, approvals or rules change, so new proof or a new mission
+appears without manual reload.
 
 ### Human validation at mission bootstrap
 

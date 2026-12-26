@@ -2054,7 +2054,7 @@ PANORAMA_HTML = r"""<!DOCTYPE html>
     overflow: hidden;
   }
   .mono { font-family: 'IBM Plex Mono', 'Cascadia Mono', 'Consolas', monospace; }
-  .hud, .scene-wrap, .controls, .ribbon-wrap, .bottom-grid {
+  .hud, .scene-wrap, .bottom-grid {
     max-width: 1440px;
     margin-left: auto;
     margin-right: auto;
@@ -2196,45 +2196,6 @@ PANORAMA_HTML = r"""<!DOCTYPE html>
     100% { opacity: 1; }
   }
 
-  .controls {
-    margin-top: 10px;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 9px 12px;
-    background: #0d1116;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    font-family: 'IBM Plex Mono', 'Cascadia Mono', 'Consolas', monospace;
-    font-size: 10px;
-  }
-  .btn {
-    background: #151b21;
-    color: var(--text);
-    border: 1px solid var(--border);
-    border-radius: 4px;
-    padding: 6px 10px;
-    font-family: 'IBM Plex Mono', 'Consolas', monospace;
-    font-size: 9.5px;
-    letter-spacing: .5px;
-    cursor: pointer;
-    white-space: nowrap;
-  }
-  .btn:hover:not(:disabled) { border-color: var(--amber); color: var(--amber); }
-  .btn:disabled { opacity: .4; cursor: not-allowed; }
-  .btn.primary { border-color: #725528; color: var(--amber); background: rgba(229,165,66,.08); }
-  select.btn { padding-right: 6px; }
-  #timeSlider { flex: 1; min-width: 140px; accent-color: var(--amber); }
-  .readout { color: var(--text); min-width: 280px; text-align: right; font-size: 9.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .readout b { color: var(--amber); font-weight: 600; }
-
-  .ribbon-wrap {
-    margin-top: 10px;
-    padding: 9px 12px 10px;
-    background: #0d1116;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-  }
   .panel-label {
     font-family: 'IBM Plex Mono', 'Cascadia Mono', 'Consolas', monospace;
     font-size: 9px;
@@ -2244,33 +2205,6 @@ PANORAMA_HTML = r"""<!DOCTYPE html>
     margin-bottom: 8px;
     text-transform: uppercase;
   }
-  .ribbon { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
-  .ribbon-item {
-    flex: 0 0 auto;
-    width: 104px;
-    background: transparent;
-    border: 1px solid #1d252d;
-    border-radius: 5px;
-    padding: 6px 7px;
-    color: var(--muted);
-    font-family: 'IBM Plex Mono', 'Consolas', monospace;
-    font-size: 8px;
-    text-align: left;
-    cursor: pointer;
-    opacity: .55;
-    transition: opacity .2s, border-color .2s;
-  }
-  .ribbon-item .r-time { display: block; color: #64707c; font-size: 7.5px; margin-bottom: 3px; }
-  .ribbon-item .r-label { display: flex; align-items: center; gap: 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .ribbon-item .r-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--idle); flex: 0 0 auto; }
-  .ribbon-item.done { opacity: 1; border-color: #2c3640; }
-  .ribbon-item.done.current { border-color: var(--amber); background: rgba(229,165,66,.07); }
-  .ribbon-item.done .r-dot.tone-ok { background: var(--green); box-shadow: 0 0 6px rgba(82,189,139,.7); }
-  .ribbon-item.done .r-dot.tone-warn { background: var(--amber); box-shadow: 0 0 6px rgba(229,165,66,.7); }
-  .ribbon-item.done .r-dot.tone-bad { background: var(--red); box-shadow: 0 0 6px rgba(225,107,107,.8); }
-  .ribbon-item.done .r-dot.tone-info { background: var(--blue); box-shadow: 0 0 6px rgba(110,158,214,.7); }
-  .ribbon-item.done .r-dot.tone-idle { background: var(--idle); }
-  .ribbon-item:hover { opacity: 1; border-color: #3a4652; }
 
   .bottom-grid {
     margin-top: 10px;
@@ -2357,7 +2291,7 @@ PANORAMA_HTML = r"""<!DOCTYPE html>
   <div class="hud-item"><span class="hud-label">PREUVES</span><span class="hud-value" id="hudEvidence">0</span></div>
   <div class="hud-item"><span class="hud-label">FENÊTRE</span><span class="hud-value" id="hudWindow">—</span></div>
   <span class="pill tone-idle" id="hudChain">—</span>
-  <span class="pill tone-warn" id="hudReplay">REPLAY</span>
+  <span class="pill tone-ok" id="hudLive">LIVE</span>
   <div class="legend">
     <span><i style="background:#4a5561"></i>sans preuve</span>
     <span><i style="background:#e5a542"></i>actif / alerte</span>
@@ -2368,23 +2302,6 @@ PANORAMA_HTML = r"""<!DOCTYPE html>
 
 <div class="scene-wrap">
   <svg id="scene" viewBox="0 0 1440 870" role="img" aria-label="Scène panoramique AgentTrace en cinq couloirs"></svg>
-</div>
-
-<div class="controls">
-  <button class="btn primary" id="playBtn" type="button">▶ LIRE</button>
-  <button class="btn" id="replayBtn" type="button">↻ REJOUER</button>
-  <select class="btn" id="speedSel" title="Vitesse de replay">
-    <option value="0.5">0.5×</option>
-    <option value="1" selected>1×</option>
-    <option value="2">2×</option>
-  </select>
-  <input type="range" id="timeSlider" min="0" max="0" value="0" step="1" aria-label="Curseur de temps">
-  <div class="readout" id="readout">PRÊT</div>
-</div>
-
-<div class="ribbon-wrap">
-  <div class="panel-label">TRACE RIBBON · ORDRE RÉEL DES HORODATAGES</div>
-  <div class="ribbon" id="ribbon"></div>
 </div>
 
 <div class="bottom-grid">
@@ -2432,7 +2349,6 @@ const edgeEls = {};
 let cursor = 0;
 let playing = false;
 let timer = null;
-let speed = 1;
 let selected = null;
 
 function svgEl(tag, attrs = {}, text = null) {
@@ -2698,33 +2614,11 @@ function applyCursor(options = {}) {
     }
   }
 
-  // Ribbon + stream + slider + readout
-  document.querySelectorAll(".ribbon-item").forEach((item, index) => {
-    item.classList.toggle("done", index < cursor);
-    item.classList.toggle("current", cursor > 0 && index === cursor - 1);
-  });
+  // Stream chronology highlight
   document.querySelectorAll(".stream-item").forEach((item, index) => {
     item.classList.toggle("done", index < cursor);
     item.classList.toggle("current", cursor > 0 && index === cursor - 1);
   });
-  const slider = document.getElementById("timeSlider");
-  if (slider) slider.value = String(cursor);
-  const readout = document.getElementById("readout");
-  const hudReplay = document.getElementById("hudReplay");
-  if (cursor === 0) {
-    readout.textContent = DATA.events.length
-      ? `PRÊT · 0/${DATA.events.length} · ${fmtTime(DATA.windowStart)}`
-      : "AUCUNE PREUVE À REJOUER";
-    hudReplay.textContent = "REPLAY · 0/" + DATA.events.length;
-    hudReplay.className = "pill tone-idle";
-  } else {
-    const ev = DATA.events[cursor - 1];
-    readout.innerHTML = `<b>EVENT ${cursor}/${DATA.events.length}</b> · ${fmtTime(ev.ts, true)} · ${escapeHtml(truncate(ev.title, 48))}`;
-    hudReplay.textContent = cursor >= DATA.events.length ? "REPLAY · TERMINÉ" : `REPLAY · ${cursor}/${DATA.events.length}`;
-    hudReplay.className = "pill " + (cursor >= DATA.events.length ? "tone-ok" : "tone-warn");
-  }
-  const playBtn = document.getElementById("playBtn");
-  if (playBtn) playBtn.textContent = playing ? "❚❚ PAUSE" : "▶ LIRE";
 }
 
 function escapeHtml(text) {
@@ -2834,36 +2728,7 @@ function renderEvidence(kind, id) {
   });
 }
 
-// ---------- Ribbon + stream ----------
-function buildRibbon() {
-  const ribbon = document.getElementById("ribbon");
-  ribbon.replaceChildren();
-  if (!DATA.events.length) {
-    ribbon.appendChild(el("div", "empty-ev", "Aucun événement chronologique pour cette mission."));
-    return;
-  }
-  DATA.events.forEach((ev, index) => {
-    const btn = el("button", "ribbon-item");
-    btn.type = "button";
-    const time = el("span", "r-time", fmtTime(ev.ts));
-    const label = el("span", "r-label");
-    const dot = el("span", `r-dot tone-${ev.tone || "info"}`);
-    label.appendChild(dot);
-    label.appendChild(el("span", "", truncate(ev.title, 18)));
-    btn.appendChild(time);
-    btn.appendChild(label);
-    btn.title = `${fmtTime(ev.ts, true)} · ${ev.title} — ${ev.detail || ""}`;
-    btn.addEventListener("click", () => {
-      pausePlayback();
-      cursor = index + 1;
-      applyCursor({ flash: false });
-      const target = ev.targets.find(id => nodeById[id] || edgeById[id]);
-      if (target) selectTarget(nodeById[target] ? "node" : "edge", target, false);
-    });
-    ribbon.appendChild(btn);
-  });
-}
-
+// ---------- Stream ----------
 function buildStream() {
   const stream = document.getElementById("stream");
   stream.replaceChildren();
@@ -2888,8 +2753,8 @@ function buildStream() {
     main.appendChild(tags);
     item.appendChild(main);
     item.addEventListener("click", () => {
-      pausePlayback();
-      cursor = index + 1;
+      stopPlayback();
+      cursor = DATA.events.length;
       applyCursor({ flash: false });
       const target = ev.targets.find(id => nodeById[id] || edgeById[id]);
       if (target) selectTarget(nodeById[target] ? "node" : "edge", target, false);
@@ -2900,7 +2765,7 @@ function buildStream() {
 
 // ---------- Playback ----------
 function intervalMs() {
-  return 1000 / speed;
+  return 650;
 }
 
 function scheduleNext() {
@@ -2944,14 +2809,6 @@ function pausePlayback() {
   stopPlayback();
 }
 
-function replay() {
-  if (!DATA.events.length) return;
-  pausePlayback();
-  cursor = 0;
-  applyCursor({ flash: false });
-  startPlayback();
-}
-
 // ---------- Init ----------
 function init() {
   document.getElementById("hudMission").textContent = DATA.missionId || "AUCUNE MISSION";
@@ -2964,30 +2821,6 @@ function init() {
   chainPill.textContent = DATA.chainBadge;
   chainPill.className = `pill tone-${DATA.chainTone}`;
 
-  const slider = document.getElementById("timeSlider");
-  slider.max = String(DATA.events.length);
-  slider.disabled = !DATA.events.length;
-  slider.addEventListener("input", () => {
-    pausePlayback();
-    cursor = Number(slider.value);
-    applyCursor({ flash: false });
-  });
-  const playBtn = document.getElementById("playBtn");
-  playBtn.disabled = !DATA.events.length;
-  playBtn.addEventListener("click", () => {
-    if (playing) pausePlayback();
-    else startPlayback();
-  });
-  const replayBtn = document.getElementById("replayBtn");
-  replayBtn.disabled = !DATA.events.length;
-  replayBtn.addEventListener("click", replay);
-  const speedSel = document.getElementById("speedSel");
-  speedSel.addEventListener("change", () => {
-    speed = parseFloat(speedSel.value) || 1;
-    if (playing) scheduleNext();
-  });
-
-  buildRibbon();
   buildStream();
   cursor = 0;
   applyCursor({ flash: false });
