@@ -361,3 +361,26 @@ def test_alerts_include_sigma_owasp_atlas_mapping(monkeypatch):
     assert alert["sigma_rules"][0]["owasp"] == ["ASI02"]
     assert alert["sigma_rules"][0]["atlas"] == ["AML.T0053"]
 
+
+
+def test_approvals_returns_human_approval_requests(monkeypatch):
+    from backend.app.modules.approvals.service import ApprovalRegistry
+
+    registry = ApprovalRegistry()
+    record = registry.create(
+        mission_id="mission-approval",
+        user_request="Delete the finance report",
+        reason="Multiple or unauthorized actions require human clarification",
+    )
+    monkeypatch.setattr(routes, "approval_registry", registry)
+
+    with TestClient(app) as client:
+        response = client.get("/monitoring/approvals")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["count"] == 1
+    assert data["approvals"][0]["approval_id"] == record.approval_id
+    assert data["approvals"][0]["mission_id"] == "mission-approval"
+    assert data["approvals"][0]["status"] == "PENDING"
+    assert data["approvals"][0]["reason"]

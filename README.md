@@ -17,7 +17,7 @@ detects abusive behaviour, and reconstructs verifiable evidence for each mission
 | Execution | MCP tools (`list_resources`, `read_resource`, `write_resource`), simulated S3 resources (`cloud-sim`) and CloudTrail-format audit events (`GetObject` / `PutObject`), human approval workflow | `lab/cloud_sim/`, `lab/agents/graph.py`, `backend/app/modules/approvals/` |
 | M4 - Detection | Five Sigma rules mapped to OWASP/ATLAS (excessive permissions, unauthorized access, delegation escalation, prompt injection, expired permission reuse); mappings exposed by `/monitoring/rules` and alerts | `lab/detection/` |
 | Audit & forensics | OpenTelemetry spans, decision journal, detections and CloudTrail events persisted in PostgreSQL; mission-scoped correlation, agent-chain verification, scope incidents; optional local-LLM incident explanation (advisory only, never decides) | `lab/observability/`, `lab/audit/`, `lab/forensics/` |
-| M6 - Forensic dashboard | Read-only SOC console: mission registry, alerts enriched with Sigma rules, delegation topology, evidence timeline, incident view with responsible agent/hop, anomalies and evidence | `dashboard/app.py` (Streamlit), `lab/forensics/dashboard.html` |
+| M6 - Forensic dashboard | Read-only SOC console: mission registry, approvals, alerts enriched with Sigma rules, delegation topology, evidence timeline, incident view with responsible agent/hop, anomalies and evidence | `dashboard/app.py` (Streamlit), `lab/forensics/dashboard.html` |
 
 Decisions are deterministic: `ALLOW` executes and is audited, `REQUIRE_APPROVAL`
 waits for a human, `DENY` blocks, logs and raises an M4 alert. The LLM never
@@ -117,11 +117,35 @@ with no incident, and `scope_escalation_blocked` is `true` (a token exchange
 requesting wider scope is rejected). The mission appears in the SOC console
 under `FLEET / TOPOLOGY` with its M2 graph.
 
+### Human validation at mission bootstrap
+
+`POST /missions/bootstrap` requires the `X-Human-Approval-Token` header. The
+M3 intent compiler validates the request before any token is issued:
+
+- if the request compiles, the mission agent is created and a short-lived
+  mission JWT is returned (`201`);
+- if the request is ambiguous, uses a negated action or exceeds the declared
+  scope, no agent or token is created. The endpoint returns `202` with
+  `status: "REQUIRES_HUMAN_APPROVAL"`, an `approval_id` and the compiler
+  `reasons`. A human reviewer then approves or rejects it:
+
+      curl -s -X POST http://127.0.0.1:8000/approvals/<approval_id>/approve \
+           -H "X-Human-Approval-Token: $HUMAN_APPROVAL_TOKEN" \
+           -H "Content-Type: application/json" \
+           -d '{"resolution_reason": "Request reviewed and validated"}'
+
+  (use `/approvals/<approval_id>/reject` to refuse it), and retries the
+  bootstrap with the same payload plus `"approval_id": "<approval_id>"`.
+  The token is issued (`201`) only when the approval is `APPROVED` and its
+  mission and request match; a pending approval returns `409`, a rejected or
+  mismatched one returns `403`. The decision is never taken by the LLM.
+
 Monitoring endpoints require the header `X-AgentTrace-Monitoring-Token`:
 
 - `GET /monitoring/missions` - missions with persisted evidence
 - `GET /monitoring/alerts` - persisted detections enriched with Sigma rules and OWASP/ATLAS mappings
 - `GET /monitoring/rules` - loaded Sigma rule catalog with OWASP/ATLAS mappings
+- `GET /monitoring/approvals` - human approval requests (PENDING / APPROVED / REJECTED)
 - `GET /monitoring/stats` - outcome, type and severity statistics
 - `GET /monitoring/forensics/{mission_id}` - full forensic report
 - `GET /monitoring/forensics/{mission_id}/explanation` - advisory local-LLM explanation of the mission evidence (never persisted, never a decision)

@@ -511,9 +511,11 @@ alerts_data, alerts_error = api_get(
     params={"limit": 200, "offset": 0},
 )
 rules_data, rules_error = api_get("/monitoring/rules")
+approvals_data, approvals_error = api_get("/monitoring/approvals")
 
 alerts = safe_list(alerts_data, "alerts")
 rule_catalog = safe_list(rules_data, "rules")
+approval_records = safe_list(approvals_data, "approvals")
 mission_records = safe_list(missions_data, "missions")
 
 mission_ids = sorted({
@@ -564,6 +566,9 @@ if missions_error:
 if rules_error:
     st.warning(f"Catalogue Sigma indisponible : {rules_error}")
 
+if approvals_error:
+    st.warning(f"Approbations indisponibles : {approvals_error}")
+
 
 # ============================================================
 # SIDEBAR / MISSION SELECTION
@@ -598,6 +603,7 @@ for label, ok in [
     ("DETECTION STREAM", alerts_data is not None),
     ("MISSION REGISTRY", missions_data is not None),
     ("SIGMA RULES", rules_data is not None),
+    ("APPROVALS", approvals_data is not None),
 ]:
     st.sidebar.markdown(
         f"{'🟢' if ok else '⚪'} {label}"
@@ -659,12 +665,13 @@ for col, (label, value, note) in zip(cols, values):
 # NAVIGATION
 # ============================================================
 
-overview_tab, topology_tab, agent_tab, replay_tab, incident_tab = st.tabs([
+overview_tab, topology_tab, agent_tab, replay_tab, incident_tab, approvals_tab = st.tabs([
     "OVERVIEW",
     "FLEET / TOPOLOGY",
     "AGENT INSPECTOR",
     "TRACE REPLAY",
     "INCIDENTS",
+    "APPROVALS",
 ])
 
 
@@ -1298,6 +1305,128 @@ with incident_tab:
             "Règles M4 chargées depuis lab/detection/rules, "
             "distinctes des alertes effectivement observées."
         )
+
+
+# ============================================================
+# HUMAN APPROVALS
+# ============================================================
+
+with approvals_tab:
+    st.markdown("#### HUMAN APPROVAL REQUESTS")
+    st.caption(
+        "Demandes créées par M3 (intention ambiguë à l'amorçage ou règle R7 "
+        "à l'exécution). Le LLM ne décide jamais : la décision est prise par "
+        "un humain via l'API d'approbation (jeton humain requis)."
+    )
+
+    if approvals_error:
+        st.warning(f"Approbations indisponibles : {approvals_error}")
+
+    pending_count = sum(
+        1 for item in approval_records
+        if as_dict(item).get("status") == "PENDING"
+    )
+    approved_count = sum(
+        1 for item in approval_records
+        if as_dict(item).get("status") == "APPROVED"
+    )
+    rejected_count = sum(
+        1 for item in approval_records
+        if as_dict(item).get("status") == "REJECTED"
+    )
+
+    cols = st.columns(3)
+    for col, (label, value, note) in zip(cols, [
+        ("PENDING", pending_count, "Awaiting human review"),
+        ("APPROVED", approved_count, "Validated by a human"),
+        ("REJECTED", rejected_count, "Refused by a human"),
+    ]):
+        with col:
+            metric(label, value, note)
+
+    with st.container(border=True):
+        panel_title("APPROVAL REGISTRY (M6 VIEW)")
+
+        if approval_records:
+            rows = []
+            for raw in sorted(
+                approval_records,
+                key=lambda item: str(as_dict(item).get("created_at", "")),
+                reverse=True,
+            ):
+                record = as_dict(raw)
+                rows.append({
+                    "Approval": short(record.get("approval_id"), 18),
+                    "Status": record.get("status") or "—",
+                    "Mission": record.get("mission_id") or "—",
+                    "Agent": record.get("agent_id") or "—",
+                    "Tool": record.get("tool") or "—",
+                    "Resource": record.get("resource") or "—",
+                    "Action": record.get("action") or "—",
+                    "Request": short(record.get("user_request"), 70),
+                    "Reason": short(record.get("reason"), 70),
+                    "Created": display_time(record),
+                })
+            st.dataframe(rows, use_container_width=True, hide_index=True)
+        else:
+            st.markdown(
+                '<div class="empty">NO HUMAN APPROVAL REQUESTS</div>',
+                unsafe_allow_html=True,
+            )
+
+    with st.container(border=True):
+        panel_title("APPROVAL DETAILS")
+
+        if approval_records:
+            for index, raw in enumerate(approval_records, 1):
+                record = as_dict(raw)
+                status = str(record.get("status") or "—")
+                color = (
+                    GREEN if status == "APPROVED"
+                    else RED if status == "REJECTED"
+                    else AMBER
+                )
+                with st.expander(
+                    f"APPROVAL {index:03d} · {status} · "
+                    f"{record.get('mission_id') or '—'}"
+                ):
+                    st.markdown(
+                        f'<span class="status" style="color:{color};'
+                        f'border-color:{color}">{escape(status)}</span>',
+                        unsafe_allow_html=True,
+                    )
+                    st.caption(
+                        f"Approval ID : {record.get('approval_id') or '—'}"
+                    )
+                    render_text_block(
+                        f"Requête : {record.get('user_request') or '—'}"
+                    )
+                    render_text_block(
+                        f"Motif : {record.get('reason') or '—'}"
+                    )
+                    if (
+                        record.get("tool")
+                        or record.get("resource")
+                        or record.get("action")
+                    ):
+                        st.caption(
+                            f"Contexte : agent {record.get('agent_id') or '—'} · "
+                            f"tool {record.get('tool') or '—'} · "
+                            f"resource {record.get('resource') or '—'} · "
+                            f"action {record.get('action') or '—'}"
+                        )
+                    if record.get("resolved_at"):
+                        st.caption(
+                            f"Décision : {status} par "
+                            f"{record.get('reviewer_id') or '—'} le "
+                            f"{display_time({'timestamp': record.get('resolved_at')})}"
+                        )
+                    if record.get("resolution_reason"):
+                        render_text_block(
+                            f"Justification : {record.get('resolution_reason')}"
+                        )
+        else:
+            st.caption("Aucune demande d'approbation.")
 
 
 # ============================================================

@@ -3,6 +3,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from backend.app.core.monitoring_security import require_monitoring_access
+from backend.app.modules.approvals.service import approval_registry
 from lab.audit.persistence import (
     list_persisted_missions,
     load_mission_evidence,
@@ -34,6 +35,17 @@ def get_detection_rules():
     return {
         "count": len(rules),
         "rules": rules,
+    }
+
+
+@router.get("/approvals")
+def get_approvals():
+    """Return human approval requests for the read-only SOC console."""
+    records = approval_registry.list_all()
+
+    return {
+        "count": len(records),
+        "approvals": [record.model_dump(mode="json") for record in records],
     }
 
 
