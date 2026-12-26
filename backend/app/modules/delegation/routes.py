@@ -13,6 +13,7 @@ from backend.app.modules.delegation.service import delegation_service
 
 from lab.gateway.schemas import DelegationGatewayRequest
 from lab.gateway.service import GatewayDecisionEngine
+from lab.gateway.opa_client import evaluate_delegation_opa
 from lab.audit.decisions import record_decision
 
 
@@ -124,7 +125,11 @@ def create_delegation(
     )
 
     # 4. Évaluer la décision du Gateway.
-    decision = gateway_engine.evaluate_delegation(gateway_request)
+    decision = (
+        evaluate_delegation_opa(gateway_request)
+        if mode == 'B3'
+        else gateway_engine.evaluate_delegation(gateway_request)
+    )
 
     # 5. Auditer la décision.
     record_decision(

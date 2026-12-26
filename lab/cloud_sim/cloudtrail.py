@@ -65,12 +65,16 @@ def create_resource_access_event(
     requested_resource: str,
     accessed_resource: str,
     success: bool,
+    operation: str = "read",
     scenario_id: str | None = None,
     trace_id: str | None = None,
     span_id: str | None = None,
     error_message: str | None = None,
 ) -> dict[str, Any]:
     """Build a synthetic CloudTrail event for a resource access."""
+
+    if operation not in {"read", "write"}:
+        raise ValueError("operation must be 'read' or 'write'.")
 
     values = {
         "agent_id": agent_id,
@@ -113,6 +117,8 @@ def create_resource_access_event(
 
     event = CloudTrailEvent(
         userIdentity=agent_identity,
+        eventName="PutObject" if operation == "write" else "GetObject",
+        readOnly=operation != "write",
         requestParameters={
             "bucketName": "agenttrace-lab",
             "key": accessed_resource,

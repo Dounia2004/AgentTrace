@@ -78,3 +78,27 @@ def test_trace_rejects_empty_scenario_id():
             pass
 
     recorder.shutdown()
+
+def test_persisted_span_contains_operation_name(monkeypatch):
+    import lab.observability.tracing as tracing
+
+    persisted = []
+    monkeypatch.setattr(
+        tracing,
+        "persist_span",
+        lambda payload: persisted.append(payload),
+    )
+
+    recorder = TraceRecorder()
+
+    with recorder.start_span(
+        "agent.main.execute",
+        mission_id="mission-name-test",
+        agent_id="agent-main",
+    ):
+        pass
+
+    assert len(persisted) == 1
+    assert persisted[0]["name"] == "agent.main.execute"
+
+    recorder.shutdown()

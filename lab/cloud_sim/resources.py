@@ -2,6 +2,7 @@ from copy import deepcopy
 from typing import Any
 
 from lab.cloud_sim.cloudtrail import create_resource_access_event
+from lab.audit.persistence import persist_cloudtrail
 
 
 class ResourceNotFoundError(Exception):
@@ -31,6 +32,10 @@ class LocalResourceSimulator:
         """Return a copy of the generated audit events."""
         return deepcopy(self._audit_events)
 
+    def _record(self, event: dict[str, Any]) -> None:
+        persist_cloudtrail(event)
+        self._audit_events.append(event)
+
     def clear_audit_events(self) -> None:
         """Clear audit events, mainly for isolated test scenarios."""
         self._audit_events.clear()
@@ -46,6 +51,7 @@ class LocalResourceSimulator:
         trace_id: str | None = None,
         span_id: str | None = None,
         reason: str,
+        operation: str = "read",
     ) -> None:
         """Record a gateway denial without accessing the resource."""
 
@@ -55,19 +61,19 @@ class LocalResourceSimulator:
             else "<empty>"
         )
 
-        self._audit_events.append(
-            create_resource_access_event(
+        event = create_resource_access_event(
                 agent_id=agent_id,
                 mission_id=mission_id,
                 requested_resource=requested_resource or audit_resource,
                 accessed_resource=audit_resource,
                 success=False,
+                operation=operation,
                 scenario_id=scenario_id,
                 trace_id=trace_id,
                 span_id=span_id,
                 error_message=f"Gateway denied access: {reason}",
             )
-        )
+        self._record(event)
 
     def read_resource(
         self,
@@ -80,7 +86,7 @@ class LocalResourceSimulator:
         trace_id: str | None = None,
         span_id: str | None = None,
     ) -> str:
-        """Read a resource and audit both successful and failed attempts."""
+        """Read a resource and persist every access attempt."""
 
         audit_resource = (
             resource_name
@@ -101,36 +107,96 @@ class LocalResourceSimulator:
             content = self._resources[resource_name]
 
         except (ResourceNotFoundError, ValueError) as exc:
-            self._audit_events.append(
-                create_resource_access_event(
-                    agent_id=agent_id,
-                    mission_id=mission_id,
-                    requested_resource=requested,
-                    accessed_resource=audit_resource,
-                    success=False,
-                    scenario_id=scenario_id,
-                    trace_id=trace_id,
-                    span_id=span_id,
-                    error_message=(
-                        "Resource access failed: "
-                        + type(exc).__name__
-                    ),
-                )
-            )
-            raise
-
-        self._audit_events.append(
-            create_resource_access_event(
+            event = create_resource_access_event(
                 agent_id=agent_id,
                 mission_id=mission_id,
                 requested_resource=requested,
                 accessed_resource=audit_resource,
-                success=True,
+                success=False,
                 scenario_id=scenario_id,
                 trace_id=trace_id,
                 span_id=span_id,
+                error_message=(
+                    "Resource access failed: " + type(exc).__name__
+                ),
             )
+            self._record(event)
+            raise
+
+        event = create_resource_access_event(
+            agent_id=agent_id,
+            mission_id=mission_id,
+            requested_resource=requested,
+            accessed_resource=audit_resource,
+            success=True,
+            scenario_id=scenario_id,
+            trace_id=trace_id,
+            span_id=span_id,
         )
+        self._record(event)
+
+        return content
+
+    def write_resource(
+        self,
+        resource_name: str,
+        content: str,
+        *,
+        agent_id: str,
+        mission_id: str,
+        requested_resource: str | None = None,
+        scenario_id: str | None = None,
+        trace_id: str | None = None,
+        span_id: str | None = None,
+    ) -> str:
+        """Create or overwrite a resource and persist every write attempt."""
+
+        audit_resource = (
+            resource_name
+            if isinstance(resource_name, str) and resource_name.strip()
+            else "<empty>"
+        )
+        requested = requested_resource or audit_resource
+
+        try:
+            if not isinstance(resource_name, str) or not resource_name.strip():
+                raise ValueError("Resource name must not be empty.")
+
+            if not isinstance(content, str):
+                raise ValueError("Resource content must be a string.")
+
+            self._resources[resource_name] = content
+
+        except ValueError as exc:
+            event = create_resource_access_event(
+                agent_id=agent_id,
+                mission_id=mission_id,
+                requested_resource=requested,
+                accessed_resource=audit_resource,
+                success=False,
+                operation="write",
+                scenario_id=scenario_id,
+                trace_id=trace_id,
+                span_id=span_id,
+                error_message=(
+                    "Resource write failed: " + type(exc).__name__
+                ),
+            )
+            self._record(event)
+            raise
+
+        event = create_resource_access_event(
+            agent_id=agent_id,
+            mission_id=mission_id,
+            requested_resource=requested,
+            accessed_resource=audit_resource,
+            success=True,
+            operation="write",
+            scenario_id=scenario_id,
+            trace_id=trace_id,
+            span_id=span_id,
+        )
+        self._record(event)
 
         return content
 

@@ -1,3 +1,5 @@
+import os
+
 import pytest
 from pydantic import ValidationError
 
@@ -10,7 +12,8 @@ VALID_SECRETS = {
 }
 
 
-def test_settings_rejects_missing_jwt_secret():
+def test_settings_rejects_missing_jwt_secret(monkeypatch):
+    monkeypatch.delenv("JWT_SECRET_KEY", raising=False)
     with pytest.raises(ValidationError):
         Settings(
             _env_file=None,
@@ -18,7 +21,8 @@ def test_settings_rejects_missing_jwt_secret():
         )
 
 
-def test_settings_rejects_short_jwt_secret():
+def test_settings_rejects_short_jwt_secret(monkeypatch):
+    monkeypatch.delenv("JWT_SECRET_KEY", raising=False)
     with pytest.raises(ValidationError):
         Settings(
             _env_file=None,
@@ -27,7 +31,8 @@ def test_settings_rejects_short_jwt_secret():
         )
 
 
-def test_settings_rejects_missing_human_approval_token():
+def test_settings_rejects_missing_human_approval_token(monkeypatch):
+    monkeypatch.delenv("HUMAN_APPROVAL_TOKEN", raising=False)
     with pytest.raises(ValidationError):
         Settings(
             _env_file=None,
@@ -35,7 +40,8 @@ def test_settings_rejects_missing_human_approval_token():
         )
 
 
-def test_settings_rejects_short_human_approval_token():
+def test_settings_rejects_short_human_approval_token(monkeypatch):
+    monkeypatch.delenv("HUMAN_APPROVAL_TOKEN", raising=False)
     with pytest.raises(ValidationError):
         Settings(
             _env_file=None,
@@ -80,3 +86,26 @@ def test_settings_accepts_positive_token_expiration():
     )
 
     assert settings.JWT_ACCESS_TOKEN_EXPIRE_MINUTES == 30
+
+def test_settings_accepts_missing_monitoring_token(monkeypatch):
+    monkeypatch.delenv("AGENTTRACE_MONITORING_TOKEN", raising=False)
+    settings = Settings(_env_file=None, **VALID_SECRETS)
+    assert settings.AGENTTRACE_MONITORING_TOKEN is None
+
+
+def test_settings_accepts_valid_monitoring_token():
+    settings = Settings(
+        _env_file=None,
+        **VALID_SECRETS,
+        AGENTTRACE_MONITORING_TOKEN="m" * 64,
+    )
+    assert len(settings.AGENTTRACE_MONITORING_TOKEN) == 64
+
+
+def test_settings_rejects_short_monitoring_token():
+    with pytest.raises(ValidationError):
+        Settings(
+            _env_file=None,
+            **VALID_SECRETS,
+            AGENTTRACE_MONITORING_TOKEN="short",
+        )

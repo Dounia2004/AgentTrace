@@ -53,18 +53,55 @@ class SigmaRuleEngine:
         selection = rule["detection"]["selection"]
         return all(event.get(field) == expected for field, expected in selection.items())
 
-    def evaluate(self, event: dict[str, Any]) -> list[dict[str, str]]:
+    @staticmethod
+    def _mapping(tags: list[str]) -> tuple[list[str], list[str]]:
+        """Split Sigma tags into OWASP Agentic and MITRE ATLAS identifiers."""
+        owasp = [
+            tag.removeprefix("owasp.agentic.")
+            for tag in tags
+            if tag.startswith("owasp.agentic.")
+        ]
+        atlas = [
+            tag.removeprefix("mitre.atlas.")
+            for tag in tags
+            if tag.startswith("mitre.atlas.")
+        ]
+        return owasp, atlas
+
+    @classmethod
+    def _rule_summary(cls, rule: dict[str, Any]) -> dict[str, Any]:
+        tags = list(rule.get("tags") or [])
+        owasp, atlas = cls._mapping(tags)
+        return {
+            "rule_id": rule["id"],
+            "rule_name": rule["name"],
+            "title": rule["title"],
+            "level": rule["level"],
+            "tags": tags,
+            "owasp": owasp,
+            "atlas": atlas,
+        }
+
+    def rule_catalog(self) -> list[dict[str, Any]]:
+        """Return metadata and OWASP/ATLAS mappings for every loaded rule."""
+        catalog = []
+
+        for rule in self.rules:
+            summary = self._rule_summary(rule)
+            summary["description"] = rule.get("description", "")
+            summary["filename"] = rule["_filename"]
+            catalog.append(summary)
+
+        return catalog
+
+    def evaluate(self, event: dict[str, Any]) -> list[dict[str, Any]]:
         """Return the rules matching one normalized detection event."""
         matches = []
 
         for rule in self.rules:
             if self.matches(rule, event):
-                matches.append({
-                    "rule_id": rule["id"],
-                    "rule_name": rule["name"],
-                    "title": rule["title"],
-                    "level": rule["level"],
-                    "filename": rule["_filename"],
-                })
+                summary = self._rule_summary(rule)
+                summary["filename"] = rule["_filename"]
+                matches.append(summary)
 
         return matches

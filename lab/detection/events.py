@@ -6,6 +6,8 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from lab.audit.persistence import persist_detection
+
 
 DetectionType = Literal[
     "excessive_permissions",
@@ -55,6 +57,7 @@ class DetectionEventStore:
         self._events: list[DetectionEvent] = []
 
     def emit(self, event: DetectionEvent) -> DetectionEvent:
+        persist_detection(event.model_dump(mode="json"))
         self._events.append(event)
         return event
 

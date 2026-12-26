@@ -2,32 +2,88 @@ from typing import Any
 from uuid import UUID
 
 
-def _reconstruct_agent_chains(spans: list[Any]) -> list[list[str]]:
-    """Reconstruct agent hierarchies from OpenTelemetry parent contexts."""
+def _span_attributes(span: Any) -> dict:
+    """Return attributes from an OpenTelemetry span or persisted span."""
+    if isinstance(span, dict):
+        return span.get("attributes", {})
+    return span.attributes
 
+
+def _span_context_ids(span: Any) -> tuple[str, str]:
+    """Return normalized trace and span identifiers."""
+    if isinstance(span, dict):
+        return (
+            str(span.get("trace_id", "")).lower().zfill(32),
+            str(span.get("span_id", "")).lower().zfill(16),
+        )
+
+    context = span.get_span_context()
+    return (
+        format(context.trace_id, "032x"),
+        format(context.span_id, "016x"),
+    )
+
+
+def _span_parent_ids(span: Any) -> tuple[str, str] | None:
+    """Return the parent context identifiers when available."""
+    if isinstance(span, dict):
+        parent_span_id = span.get("parent_span_id")
+        trace_id = span.get("trace_id")
+
+        if not parent_span_id or not trace_id:
+            return None
+
+        return (
+            str(trace_id).lower().zfill(32),
+            str(parent_span_id).lower().zfill(16),
+        )
+
+    parent = span.parent
+
+    if parent is None:
+        return None
+
+    return (
+        format(parent.trace_id, "032x"),
+        format(parent.span_id, "016x"),
+    )
+
+
+def _span_mission_id(span: Any) -> str | None:
+    """Read the mission identifier from either span representation."""
+    if isinstance(span, dict):
+        return span.get("mission_id") or _span_attributes(span).get("mission.id")
+
+    return span.attributes.get("mission.id")
+
+
+def _span_agent_id(span: Any) -> str | None:
+    """Read the agent identifier from either span representation."""
+    if isinstance(span, dict):
+        return span.get("agent_id") or _span_attributes(span).get("agent.id")
+
+    return span.attributes.get("agent.id")
+
+
+def _reconstruct_agent_chains(spans: list[Any]) -> list[list[str]]:
+    """Reconstruct agent hierarchies from persisted or live spans."""
     spans_by_context = {}
 
     for span in spans:
-        context = span.get_span_context()
-        key = (context.trace_id, context.span_id)
+        key = _span_context_ids(span)
         spans_by_context[key] = span
 
     children = {key: [] for key in spans_by_context}
 
     for key, span in spans_by_context.items():
-        parent = span.parent
-
-        if parent is None:
-            continue
-
-        parent_key = (parent.trace_id, parent.span_id)
+        parent_key = _span_parent_ids(span)
 
         if parent_key in spans_by_context:
             children[parent_key].append(key)
 
     chains = []
 
-    for key, span in spans_by_context.items():
+    for key in spans_by_context:
         if children[key]:
             continue
 
@@ -41,19 +97,29 @@ def _reconstruct_agent_chains(spans: list[Any]) -> list[list[str]]:
 
             visited.add(current_key)
             current_span = spans_by_context[current_key]
-            agent_id = current_span.attributes.get("agent.id")
+            agent_id = _span_agent_id(current_span)
 
             if agent_id:
                 chain.append(agent_id)
 
-            parent = current_span.parent
+            parent_key = _span_parent_ids(current_span)
 
-            if parent is None:
+            if parent_key is None:
                 break
 
-            current_key = (parent.trace_id, parent.span_id)
+            current_key = parent_key
 
         chain.reverse()
+
+        # Nested spans executed by the same agent are one hop, not a
+        # parent/child delegation, so consecutive duplicates are collapsed.
+        collapsed_chain = []
+
+        for agent_id in chain:
+            if not collapsed_chain or collapsed_chain[-1] != agent_id:
+                collapsed_chain.append(agent_id)
+
+        chain = collapsed_chain
 
         if len(chain) >= 2 and chain not in chains:
             chains.append(chain)
@@ -66,13 +132,15 @@ def _verify_agent_chains(
     delegation_graph: Any,
 ) -> tuple[list[list[str]], list[list[str]]]:
     """Verify observed agent chains against a mission delegation graph."""
-
     verified = []
     unverified = []
 
     for chain in chains:
         try:
-            agent_ids = [UUID(agent_id.removeprefix("agent:")) for agent_id in chain]
+            agent_ids = [
+                UUID(agent_id.removeprefix("agent:"))
+                for agent_id in chain
+            ]
         except (ValueError, TypeError, AttributeError):
             unverified.append(chain)
             continue
@@ -102,7 +170,6 @@ def _identify_scope_incidents(
     delegation_validation_performed: bool,
 ) -> list[dict[str, Any]]:
     """Identify successful resource accesses outside the requested scope."""
-
     incidents = []
 
     for correlation in correlations:
@@ -184,34 +251,30 @@ def correlate_mission_evidence(
     mission_id: str,
     delegation_graph: Any | None = None,
 ) -> dict[str, Any]:
-    """Correlate mission traces, CloudTrail events and delegation evidence."""
-
+    """Correlate live or persisted traces with CloudTrail evidence."""
     if not isinstance(mission_id, str) or not mission_id.strip():
         raise ValueError("mission_id must not be empty.")
 
+    mission_id = mission_id.strip()
+
     mission_spans = [
-        span
-        for span in spans
-        if span.attributes.get("mission.id") == mission_id
+        span for span in spans
+        if _span_mission_id(span) == mission_id
     ]
 
     mission_events = [
-        event
-        for event in events
-        if event.get("additionalEventData", {})
-        .get("AgentTrace", {})
-        .get("missionId") == mission_id
+        event for event in events
+        if (
+            event.get("additionalEventData", {})
+            .get("AgentTrace", {})
+            .get("missionId") == mission_id
+        )
     ]
 
-    spans_by_context = {}
-
-    for span in mission_spans:
-        context = span.get_span_context()
-        key = (
-            format(context.trace_id, "032x"),
-            format(context.span_id, "016x"),
-        )
-        spans_by_context[key] = span
+    spans_by_context = {
+        _span_context_ids(span): span
+        for span in mission_spans
+    }
 
     correlations = []
 
@@ -227,15 +290,19 @@ def correlate_mission_evidence(
         if not trace_id or not span_id:
             continue
 
-        span = spans_by_context.get((trace_id, span_id))
+        key = (
+            str(trace_id).lower().zfill(32),
+            str(span_id).lower().zfill(16),
+        )
+        span = spans_by_context.get(key)
 
         if span is None:
             continue
 
         correlations.append({
-            "trace_id": trace_id,
-            "span_id": span_id,
-            "agent_id": span.attributes.get("agent.id"),
+            "trace_id": key[0],
+            "span_id": key[1],
+            "agent_id": _span_agent_id(span),
             "event_id": event.get("eventID"),
             "access_status": context.get("accessStatus"),
             "event": event,

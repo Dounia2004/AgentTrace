@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AgentTrace · Forensic</title>
+<style>
+:root{color-scheme:dark;--bg:#0a0f1c;--card:#111a2b;--line:#22304a;--text:#e6edf7;--muted:#8a9ab5;--blue:#5b9dff;--red:#ff6b72;--green:#41d28c;--amber:#f5b942}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 system-ui,Segoe UI,sans-serif}
+main{max-width:1150px;margin:auto;padding:28px 18px}
+header{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:14px;margin-bottom:22px}
+h1{margin:0;font-size:24px}h1 span{color:var(--blue)}
+h2{font-size:12px;text-transform:uppercase;letter-spacing:.1em;color:var(--muted);margin:0 0 14px}
+button{background:var(--blue);color:#06101f;border:0;border-radius:8px;padding:11px 18px;font-weight:700;cursor:pointer}
+button:disabled{opacity:.5;cursor:wait}
+.muted{color:var(--muted)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px;margin-bottom:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px;margin-bottom:14px;overflow-wrap:anywhere}
+.grid .card{margin:0}
+.big{font-size:22px;font-weight:700}
+.red{color:var(--red)}.green{color:var(--green)}.amber{color:var(--amber)}
+.flow{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+.node{border:1px solid var(--blue);border-radius:10px;padding:10px 14px;font-family:ui-monospace,monospace}
+.node.bad{border-color:var(--red);background:#ff6b7215}
+.node.ok{border-color:var(--green)}
+details{border-left:3px solid var(--line);padding:7px 12px;margin:6px 0}
+summary{cursor:pointer}
+pre{font-size:12px;color:#b8c6de;white-space:pre-wrap;overflow-wrap:anywhere}
+[hidden]{display:none}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div><h1>Agent<span>Trace</span> Forensic</h1><div class="muted">Investigation de mission · délégation · preuves</div></div>
+  <button id="run">▶ Lancer ATTACK-01</button>
+</header>
+<p id="status" class="muted" role="status">Prêt. Lancez le scénario pour générer des preuves.</p>
+<div id="dash" hidden>
+  <section class="grid" id="kpis"></section>
+  <section class="card"><h2>Périmètre</h2><div class="flow" id="scope"></div></section>
+  <section class="card"><h2>Chaîne d’agents</h2><div class="flow" id="chain"></div></section>
+  <section class="card"><h2>Attribution</h2><div id="incidents"></div></section>
+  <section class="card"><h2>Chronologie des preuves</h2><div id="timeline"></div></section>
+</div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+function el(tag, text, cls) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (cls) node.className = cls;
+  return node;
+}
+const short = id => id ? id.replace(/^agent:/, "").slice(0, 8) : "inconnu";
+
+function kpi(label, value, cls) {
+  const card = el("div", undefined, "card");
+  card.append(el("h2", label), el("div", value, "big " + (cls || "")));
+  return card;
+}
+
+function render(r) {
+  const incidents = r.incidents || [];
+  const count = incidents.length;
+  $("kpis").replaceChildren(
+    kpi("Mission", r.mission_id),
+    kpi("Mode", r.mode || "?"),
+    kpi("Verdict", count ? "Périmètre dépassé" : "Aucun dépassement détecté", count ? "red" : "green"),
+    kpi("Incidents", String(count), count ? "red" : "green"));
+
+  const scope = [];
+  (r.cloudtrail_events || []).forEach(e => {
+    const c = e.additionalEventData.AgentTrace;
+    const outside = c.requestedResource !== c.accessedResource;
+    const success = c.accessStatus === "SUCCESS";
+    scope.push(el("div", "Demandé : " + c.requestedResource, "node ok"), el("span", "→"),
+      el("div", (success ? "Lu : " : "Refusé ou échoué : ") + c.accessedResource,
+        "node " + (outside && success ? "bad" : "ok")));
+  });
+  $("scope").replaceChildren(...scope);
+  if (!scope.length) $("scope").textContent = "Aucun événement CloudTrail.";
+
+  const flow = [];
+  (r.agent_chains || []).forEach(chain => {
+    chain.forEach((id, i) => {
+      if (i) flow.push(el("span", "→"));
+      const bad = i === chain.length - 1 && incidents.some(x => x.agent_id === id);
+      const node = el("div", "Position " + (i + 1) + " · " + short(id), "node" + (bad ? " bad" : ""));
+      node.title = id;
+      flow.push(node);
+    });
+    if (new Set(chain).size < chain.length)
+      flow.push(el("span", "⚠ Même agent répété : pas de vraie délégation", "amber"));
+  });
+  $("chain").replaceChildren(...flow);
+  if (!flow.length) $("chain").textContent = "Chaîne non reconstruite.";
+
+  $("incidents").replaceChildren(...incidents.map(x => {
+    const box = el("div");
+    const ok = x.attribution_status === "ATTRIBUTED";
+    box.append(el("div", x.attribution_status, "big " + (ok ? "green" : "amber")),
+      el("div", "Agent : " + x.agent_id),
+      el("div", "Saut : " + (x.hop_index ?? "non résolu")),
+      el("div", x.requested_resource + " → " + x.accessed_resource, "muted"));
+    return box;
+  }));
+  if (!count) $("incidents").textContent = "Aucun incident de périmètre.";
+
+  // Les traces datent en nanosecondes, les autres sources en ISO 8601.
+  const events = [
+    ...(r.spans || []).map(d => ["TRACE", d.name, d.start_time / 1e6, d]),
+    ...(r.decisions || []).map(d => ["GATEWAY", d.outcome + " · " + d.resource, Date.parse(d.timestamp), d]),
+    ...(r.detections || []).map(d => ["DÉTECTION", d.event_type, Date.parse(d.timestamp), d]),
+    ...(r.cloudtrail_events || []).map(d => ["CLOUDTRAIL", d.eventName, Date.parse(d.eventTime), d])
+  ].sort((a, b) => a[2] - b[2]);
+  $("timeline").replaceChildren(...events.map(([type, label, time, data]) => {
+    const item = el("details");
+    item.append(el("summary", new Date(time).toLocaleTimeString("fr-FR") + " · " + type + " · " + label),
+      el("pre", JSON.stringify(data, null, 2)));
+    return item;
+  }));
+  $("dash").hidden = false;
+}
+
+$("run").addEventListener("click", async () => {
+  $("run").disabled = true;
+  $("dash").hidden = true;
+  $("status").textContent = "Exécution du scénario…";
+  try {
+    const res = await fetch("/forensics/demo/local/attack-01",
+      { method: "POST", headers: { "X-AgentTrace-Demo": "1" } });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    render(await res.json());
+    $("status").textContent = "Scénario exécuté, preuves chargées.";
+  } catch (error) {
+    $("status").textContent = "Échec : " + error.message;
+  } finally {
+    $("run").disabled = false;
+  }
+});
+</script>
+</body>
+</html>

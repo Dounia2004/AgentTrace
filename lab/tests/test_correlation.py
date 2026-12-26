@@ -245,3 +245,31 @@ def test_chain_verification_accepts_agent_prefix():
     chain = [f"agent:{parent}", f"agent:{child}"]
 
     assert _verify_agent_chains([chain], graph) == ([chain], [])
+
+
+def test_nested_spans_from_same_agent_do_not_form_a_delegation_chain():
+    trace_recorder.clear()
+
+    mission_id = "mission-single-agent-nested"
+
+    with trace_recorder.start_span(
+        "agent.main.execute",
+        mission_id=mission_id,
+        agent_id="agent:solo",
+    ):
+        with trace_recorder.start_span(
+            "agent.resource.execute",
+            mission_id=mission_id,
+            agent_id="agent:solo",
+        ):
+            pass
+
+    result = correlate_mission_evidence(
+        trace_recorder.get_finished_spans(),
+        [],
+        mission_id,
+    )
+
+    assert result["agent_chains"] == []
+    assert result["verified_agent_chains"] == []
+    assert result["unverified_agent_chains"] == []

@@ -6,6 +6,8 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from lab.audit.persistence import persist_decision
+
 
 class DecisionAuditEvent(BaseModel):
     """One auditable authorization decision."""
@@ -39,6 +41,7 @@ class DecisionAuditStore:
         self._events: list[DecisionAuditEvent] = []
 
     def record(self, event: DecisionAuditEvent) -> DecisionAuditEvent:
+        persist_decision(event.model_dump(mode="json"))
         self._events.append(event)
         return event
 

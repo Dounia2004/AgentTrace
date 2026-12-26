@@ -9,7 +9,57 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
     InMemorySpanExporter,
 )
 from opentelemetry.trace import Span
+from lab.audit.persistence import persist_span
 
+
+
+
+class PersistedSpanExporter:
+    """Serialize completed OpenTelemetry spans into PostgreSQL."""
+
+    def export(self, spans):
+        from opentelemetry.sdk.trace.export import SpanExportResult
+
+        try:
+            for span in spans:
+                context = span.get_span_context()
+                parent = span.parent
+
+                payload = {
+                    "name": span.name,
+                    "trace_id": format(context.trace_id, "032x"),
+                    "span_id": format(context.span_id, "016x"),
+                    "parent_span_id": (
+                        format(parent.span_id, "016x")
+                        if parent is not None else None
+                    ),
+                    "mission_id": span.attributes.get("mission.id"),
+                    "agent_id": span.attributes.get("agent.id"),
+                    "start_time": span.start_time,
+                    "end_time": span.end_time,
+                    "attributes": dict(span.attributes),
+                    "status": span.status.status_code.name,
+                    "events": [
+                        {
+                            "name": event.name,
+                            "timestamp": event.timestamp,
+                            "attributes": dict(event.attributes),
+                        }
+                        for event in span.events
+                    ],
+                }
+
+                persist_span(payload)
+
+            return SpanExportResult.SUCCESS
+        except Exception:
+            return SpanExportResult.FAILURE
+
+    def shutdown(self):
+        pass
+
+    def force_flush(self, timeout_millis=30000):
+        return True
 
 class TraceRecorder:
     """Create and record local OpenTelemetry traces for AgentTrace."""
@@ -27,6 +77,9 @@ class TraceRecorder:
 
         self.provider.add_span_processor(
             SimpleSpanProcessor(self.exporter)
+        )
+        self.provider.add_span_processor(
+            SimpleSpanProcessor(PersistedSpanExporter())
         )
 
         self.tracer = self.provider.get_tracer("agenttrace.lab")

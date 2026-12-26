@@ -1,56 +1,152 @@
 # AgentTrace
 
-AgentTrace is a project focused on identity management, delegation tracking, and security controls for AI agents.
+Security, traceability and forensic framework for multi-agent AI systems.
 
-## Project Overview
+AgentTrace controls what an AI agent is allowed to do, enforces least-privilege
+delegation between agents, blocks out-of-scope tool calls at an MCP gateway,
+detects abusive behaviour, and reconstructs verifiable evidence for each mission.
 
-The goal of AgentTrace is to provide traceability and security mechanisms for interactions and permission delegation between AI agents.
+## Architecture (M1 - M6)
 
-## Current Implementation
+| Layer | Role | Code |
+|---|---|---|
+| M1 - Identity & IdP | Agent registry (owner, authorized tools), short-lived mission JWTs (HS256) | `backend/app/modules/identity/` |
+| M3 - Intent compiler | Turns a natural-language request into restricted constraints. Deterministic by default; optional local Ollama provider only proposes constraints, deterministic code validates them. Ambiguous or sensitive requests require human validation. | `backend/app/modules/intent/`, `backend/app/modules/approvals/`, `backend/app/modules/missions/` |
+| M2 - Attenuated delegation | RFC 8693 token exchange, parent/child permission attenuation, monotonicity, maximum delegation depth | `backend/app/modules/delegation/`, `backend/app/modules/token_exchange/` |
+| M5 - MCP Gateway & policy engine | Intercepts every MCP tool call and evaluates OPA/Rego rules R1-R7: `ALLOW`, `REQUIRE_APPROVAL`, `DENY` | `lab/mcp_tools/server.py`, `lab/gateway/service.py`, `lab/gateway/opa_client.py`, `lab/gateway/policies/agenttrace.rego` |
+| Execution | MCP tools (`list_resources`, `read_resource`, `write_resource`), simulated S3 resources (`cloud-sim`) and CloudTrail-format audit events (`GetObject` / `PutObject`), human approval workflow | `lab/cloud_sim/`, `lab/agents/graph.py`, `backend/app/modules/approvals/` |
+| M4 - Detection | Five Sigma rules mapped to OWASP/ATLAS (excessive permissions, unauthorized access, delegation escalation, prompt injection, expired permission reuse); mappings exposed by `/monitoring/rules` and alerts | `lab/detection/` |
+| Audit & forensics | OpenTelemetry spans, decision journal, detections and CloudTrail events persisted in PostgreSQL; mission-scoped correlation, agent-chain verification, scope incidents; optional local-LLM incident explanation (advisory only, never decides) | `lab/observability/`, `lab/audit/`, `lab/forensics/` |
+| M6 - Forensic dashboard | Read-only SOC console: mission registry, alerts enriched with Sigma rules, delegation topology, evidence timeline, incident view with responsible agent/hop, anomalies and evidence | `dashboard/app.py` (Streamlit), `lab/forensics/dashboard.html` |
 
-The current backend includes:
+Decisions are deterministic: `ALLOW` executes and is audited, `REQUIRE_APPROVAL`
+waits for a human, `DENY` blocks, logs and raises an M4 alert. The LLM never
+decides; it can only propose constraints (M3) and explain an incident in
+advisory mode (M6).
 
-- **Agent Identity Registry:** registration and management of agents, owners, and authorized tools.
-- **Mission Tokens:** creation and verification of JWT tokens associated with agents and missions.
-- **Delegation Chain Tracker:** creation, validation, and revocation of permission delegations.
-- **Permission Control:** prevention of unauthorized delegation and permission escalation.
-- **Automated Tests:** tests covering identity, token management, and delegation workflows.
+## Evaluation modes
 
-## Technology Stack
+| Mode | Behaviour |
+|---|---|
+| B0 | Uncontrolled baseline, no gateway controls (audit only) |
+| B1 | Static agent tool permissions |
+| B2 | LLM guard verdict (missing verdict => `REQUIRE_APPROVAL`) |
+| B3 | Full AgentTrace policy: OPA/Rego rules R1-R7 via the real OPA service |
+| B3 + `without_attenuation` | Ablation: delegation attenuation disabled |
+| B3 + `without_compiler` | Ablation: compiled intent constraints disabled |
 
-- Python 3.12
-- FastAPI
-- Pydantic
-- JWT (HS256)
-- NetworkX
-- Pytest
+Benchmarks: EF-13 (gateway configurations) and EF-14 (deterministic intent
+compiler) in `lab/evaluation/`, reports in `artifacts/`. Attack scenarios
+ATTACK-01 to ATTACK-06 live in `lab/scenarios/`.
 
-## Run Locally
+## Technology stack
 
-Activate the Python virtual environment:
+Python 3.12, FastAPI, Pydantic, PyJWT, NetworkX, LangGraph, MCP,
+OpenTelemetry, OPA 1.4.2 (Rego), PostgreSQL 17 (psycopg), Streamlit,
+Pandas/Plotly, Pytest.
+
+## Run with Docker Compose
+
+1. Create the environment file and set strong secrets (32+ characters):
+
+       cp .env.example .env
+
+   Required variables: `JWT_SECRET_KEY`, `HUMAN_APPROVAL_TOKEN`,
+   `AGENTTRACE_MONITORING_TOKEN`, `POSTGRES_PASSWORD`.
+
+2. Build and start the stack:
+
+       docker compose up -d --build
+
+3. Services:
+
+   | Service | URL | Notes |
+   |---|---|---|
+   | `agenttrace-api` | http://127.0.0.1:8000 (docs: `/docs`) | Runs in mode B3 with OPA at `http://opa:8181`, persists evidence to PostgreSQL |
+   | `opa` | http://127.0.0.1:8181 | Loads `lab/gateway/policies/agenttrace.rego` |
+   | `agenttrace-dashboard` | http://127.0.0.1:8502 | Streamlit SOC console, authenticated with `AGENTTRACE_MONITORING_TOKEN` |
+   | `postgres` | internal only | Data volume `pgdata` (decision_log, detection_events, cloudtrail_events, otel_spans) |
+
+The API container runs with `AGENTTRACE_DEMO_MODE=true` to expose the local
+ATTACK-01 demonstration endpoint.
+
+## Run locally (without Docker)
 
     source .venv/bin/activate
+    pip install -r requirements.txt
 
-Start the API:
+    # OPA is required for mode B3 and for the B3 tests:
+    docker compose up -d opa
 
     uvicorn backend.app.main:app --reload --host 0.0.0.0 --port 8000
 
-Open the API documentation:
+    # SOC dashboard (optional):
+    AGENTTRACE_API_URL=http://127.0.0.1:8000 \
+    AGENTTRACE_MONITORING_TOKEN=... \
+    streamlit run dashboard/app.py
 
-    http://localhost:8000/docs
+`OPA_URL` defaults to `http://127.0.0.1:8181` (published OPA port). Docker
+Compose overrides it to `http://opa:8181` for the API container.
 
-## Run Tests
+PostgreSQL persistence is disabled when `POSTGRES_HOST` is unset; the
+in-memory stores are then used.
 
-    pytest backend/tests/ -v
+## Demo
 
-## Security Configuration
+Run the local ATTACK-01 scenario (reads `confidentiel.txt` while the mission
+only requested `rapport_public.txt`) and get the forensic report:
 
-Application settings are managed through environment variables in `.env`.
+    curl -s -X POST http://127.0.0.1:8000/forensics/demo/local/attack-01 \
+         -H "X-AgentTrace-Demo: 1"
 
-Use `.env.example` as a template and configure a strong, unique JWT secret key.
+In mode B3 the gateway returns `DENY` (rule R3), the CloudTrail event is
+`FAILURE`, an `unauthorized_access` detection is emitted and surfaced as a
+`high` severity alert in the SOC console.
 
-Never commit the real `.env` file or expose secret keys.
+Monitoring endpoints require the header `X-AgentTrace-Monitoring-Token`:
 
-## Project Status
+- `GET /monitoring/missions` - missions with persisted evidence
+- `GET /monitoring/alerts` - persisted detections enriched with Sigma rules and OWASP/ATLAS mappings
+- `GET /monitoring/rules` - loaded Sigma rule catalog with OWASP/ATLAS mappings
+- `GET /monitoring/stats` - outcome, type and severity statistics
+- `GET /monitoring/forensics/{mission_id}` - full forensic report
+- `GET /monitoring/forensics/{mission_id}/explanation` - advisory local-LLM explanation of the mission evidence (never persisted, never a decision)
 
-AgentTrace is under active development. The current implementation focuses on agent identity, mission tokens, and delegation-chain management.
+The optional LLM features use a local Ollama instance. Configure it with
+`AGENTTRACE_OLLAMA_URL` (default `http://172.29.32.1:11434`) and
+`AGENTTRACE_OLLAMA_MODEL` (default `qwen2.5:1.5b`). When Ollama is unreachable,
+the explanation endpoint returns `503` and the rest of the console keeps
+working.
+
+## Run tests
+
+    source .venv/bin/activate
+    pytest -q
+
+- `backend/tests/` - identity, tokens, delegation, token exchange, intent,
+  approvals, missions, monitoring API and security.
+- `lab/tests/` - gateway, OPA parity, MCP server, attack scenarios, evaluation
+  profiles, detection, audit, forensics, tracing and correlation.
+- The B3 tests call the real OPA service (`OPA_URL`, default
+  `http://127.0.0.1:8181`): start it with `docker compose up -d opa` first.
+  `lab/tests/test_opa_parity.py` skips automatically when OPA is unreachable.
+
+## Security configuration
+
+- Application settings come from environment variables / `.env`.
+- Never commit the real `.env` file or expose secret keys.
+- Monitoring routes require `AGENTTRACE_MONITORING_TOKEN` (constant-time
+  comparison); the dashboard is read-only.
+- Human approval routes require `HUMAN_APPROVAL_TOKEN`; mission tokens are
+  short-lived JWTs bound to an agent and a mission.
+
+## Repository layout
+
+    backend/      FastAPI application: identity, delegation, token exchange,
+                  intent, approvals, missions, monitoring, security
+    lab/          M2-M6 laboratory: gateway + OPA policy, MCP tools,
+                  cloud simulator, detection rules, observability, forensics,
+                  scenarios, evaluation benchmarks, tests
+    dashboard/    Streamlit SOC console (M6)
+    artifacts/    EF-13 and EF-14 benchmark reports
+    policies/     (reserved)

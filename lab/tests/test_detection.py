@@ -137,3 +137,38 @@ def test_document_inspector_accepts_benign_document():
 
     assert detected is False
     assert detection_event_store.events == []
+
+
+def test_sigma_matches_expose_owasp_and_atlas_mapping():
+    event = DetectionEvent(
+        event_type="prompt_injection",
+        event_outcome="detected",
+        agent_id="agent:test",
+        mission_id="mission-test",
+        reason_code="PROMPT_INJECTION_DETECTED",
+    )
+
+    matches = engine.evaluate(event.model_dump(mode="json"))
+
+    assert len(matches) == 1
+    match = matches[0]
+    assert match["owasp"] == ["ASI01"]
+    assert match["atlas"] == [
+        "AML.T0051",
+        "AML.T0051.000",
+        "AML.T0051.001",
+    ]
+    assert "owasp.agentic.ASI01" in match["tags"]
+
+
+def test_rule_catalog_exposes_owasp_atlas_for_every_rule():
+    catalog = engine.rule_catalog()
+
+    assert len(catalog) == 5
+
+    for rule in catalog:
+        assert rule["owasp"], rule["rule_name"]
+        assert rule["atlas"], rule["rule_name"]
+        assert rule["description"], rule["rule_name"]
+        assert rule["title"], rule["rule_name"]
+        assert rule["level"], rule["rule_name"]

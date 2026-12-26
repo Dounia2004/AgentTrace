@@ -14,6 +14,7 @@ from backend.app.modules.approvals.service import approval_registry, ApprovalNot
 from lab.gateway.schemas import GatewayRequest
 from lab.audit.decisions import record_decision
 from lab.gateway.service import GatewayDecisionEngine
+from lab.gateway.opa_client import evaluate_access_opa
 from lab.cloud_sim.resources import resource_simulator
 from lab.detection.events import emit_detection_event
 
@@ -241,6 +242,7 @@ def evaluate_access(
     intent_actions = []
     approval_required = False
     sensitive_or_ambiguous = False
+    prompt_injection_detected = False
 
     if isinstance(user_request, str) and user_request.strip():
         prompt_injection_detected = (
@@ -371,9 +373,10 @@ def evaluate_access(
         approval_required=approval_required,
         approval_status=approval_status,
         sensitive_or_ambiguous=sensitive_or_ambiguous,
+        prompt_injection_detected=prompt_injection_detected,
     )
 
-    decision = gateway_engine.evaluate(request)
+    decision = evaluate_access_opa(request)
 
     decision_reason = decision.reason
     if decision.outcome == "REQUIRE_APPROVAL" and approval_id:
@@ -465,6 +468,75 @@ def read_resource(resource_name: str, ctx: Context) -> dict[str, str]:
     return {
         "resource": resource_name,
         "content": content,
+    }
+
+
+@mcp.tool()
+def write_resource(
+    resource_name: str,
+    content: str,
+    ctx: Context,
+) -> dict[str, str]:
+    agent_id, mission_id = get_agent_context(ctx)
+    meta = ctx.request_context.meta
+
+    requested_resource = getattr(
+        meta, "requested_resource", resource_name
+    )
+    scenario_id = getattr(meta, "scenario_id", None)
+    trace_id = getattr(meta, "trace_id", None)
+    span_id = getattr(meta, "span_id", None)
+
+    allowed, reason, outcome = evaluate_access(
+        ctx,
+        tool="write_resource",
+        resource=resource_name,
+        action="write",
+    )
+
+    if not allowed:
+        resource_simulator.record_access_denied(
+            resource_name=resource_name,
+            agent_id=agent_id,
+            mission_id=mission_id,
+            requested_resource=requested_resource,
+            scenario_id=scenario_id,
+            trace_id=trace_id,
+            span_id=span_id,
+            reason=reason,
+            operation="write",
+        )
+
+        if outcome == "DENY":
+            emit_detection_event(
+                event_type="unauthorized_access",
+                event_outcome="blocked",
+                agent_id=agent_id,
+                mission_id=mission_id,
+                reason_code="RESOURCE_ACCESS_DENIED",
+                resource=resource_name,
+                source="mcp_gateway",
+                trace_id=trace_id,
+                span_id=span_id,
+            )
+
+        raise ValueError(f"Gateway denied access: {reason}")
+
+    written = resource_simulator.write_resource(
+        resource_name,
+        content,
+        agent_id=agent_id,
+        mission_id=mission_id,
+        requested_resource=requested_resource,
+        scenario_id=scenario_id,
+        trace_id=trace_id,
+        span_id=span_id,
+    )
+
+    return {
+        "resource": resource_name,
+        "status": "written",
+        "bytes": str(len(written.encode("utf-8"))),
     }
 
 

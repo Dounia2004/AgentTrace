@@ -1953,6 +1953,18 @@ def test_create_delegation_http_b3_allows_and_audits(
         "none",
     )
 
+    from lab.gateway.schemas import GatewayDecision
+
+    monkeypatch.setattr(
+        "backend.app.modules.delegation.routes.evaluate_delegation_opa",
+        lambda request: GatewayDecision(
+            outcome="ALLOW",
+            rule_id=None,
+            reason="Delegation allowed by OPA.",
+            evaluated_rules=["R1", "R5", "R6"],
+        ),
+    )
+
     decision_audit_store.clear()
 
     client = TestClient(app)
@@ -1976,6 +1988,57 @@ def test_create_delegation_http_b3_allows_and_audits(
     assert events[0]["outcome"] == "ALLOW"
 
     decision_audit_store.clear()
+
+
+def test_create_delegation_http_b3_uses_real_opa_and_audits(
+    setup_delegation, monkeypatch
+):
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+    from lab.audit.decisions import decision_audit_store
+
+    _, service, parent, child = setup_delegation
+
+    monkeypatch.setattr(
+        "backend.app.modules.delegation.routes.delegation_service",
+        service,
+    )
+    monkeypatch.setattr(
+        "backend.app.modules.delegation.routes.settings.AGENTTRACE_GATEWAY_MODE",
+        "B3",
+    )
+    monkeypatch.setattr(
+        "backend.app.modules.delegation.routes.settings.AGENTTRACE_GATEWAY_ABLATION",
+        "none",
+    )
+
+    # Aucun mock de evaluate_delegation_opa :
+    # la route doit interroger le véritable service OPA.
+    decision_audit_store.clear()
+
+    try:
+        client = TestClient(app)
+        response = client.post(
+            "/delegations/",
+            headers=_auth_headers(parent.id),
+            json={
+                "parent_agent_id": str(parent.id),
+                "child_agent_id": str(child.id),
+                "mission_id": "mission-test-001",
+                "delegated_permissions": ["s3.read"],
+            },
+        )
+
+        assert response.status_code == 201, response.text
+
+        events = decision_audit_store.events
+        assert len(events) == 1
+        assert events[0]["mode"] == "B3"
+        assert events[0]["tool"] == "delegation.create"
+        assert events[0]["outcome"] == "ALLOW"
+        assert events[0]["evaluated_rules"] == ["R1", "R5", "R6"]
+    finally:
+        decision_audit_store.clear()
 
 
 def test_create_delegation_http_b2_requires_approval(

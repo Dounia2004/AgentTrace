@@ -4,8 +4,72 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: agenttrace-api
+    depends_on:
+      postgres:
+        condition: service_healthy
+      opa:
+        condition: service_started
+    environment:
+      AGENTTRACE_DEMO_MODE: "true"
+      AGENTTRACE_GATEWAY_MODE: "B3"
+      AGENTTRACE_GATEWAY_ABLATION: "none"
+      POSTGRES_HOST: postgres
+      OPA_URL: http://opa:8181
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     env_file:
       - .env
     restart: unless-stopped
+
+  opa:
+    image: openpolicyagent/opa:1.4.2
+    container_name: agenttrace-opa
+    ports:
+      - "127.0.0.1:8181:8181"
+    command:
+      - "run"
+      - "--server"
+      - "--addr=0.0.0.0:8181"
+      - /policies
+    volumes:
+      - ./lab/gateway/policies:/policies:ro
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: agenttrace
+      POSTGRES_USER: agenttrace
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?missing}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agenttrace -d agenttrace"]
+      interval: 5s
+      retries: 10
+    restart: unless-stopped
+
+
+  agenttrace-dashboard:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: agenttrace-dashboard
+    depends_on:
+      - agenttrace-api
+    environment:
+      AGENTTRACE_API_URL: http://agenttrace-api:8000
+      AGENTTRACE_MONITORING_TOKEN: ${AGENTTRACE_MONITORING_TOKEN:?missing}
+    command:
+      - streamlit
+      - run
+      - dashboard/app.py
+      - --server.address=0.0.0.0
+      - --server.port=8501
+      - --server.headless=true
+    ports:
+      - "127.0.0.1:8502:8501"
+    restart: unless-stopped
+
+volumes:
+  pgdata:
