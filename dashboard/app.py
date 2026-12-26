@@ -1,11 +1,20 @@
 import json
 import os
+import sys
 from datetime import datetime, timezone
 from html import escape
+from pathlib import Path
 
 import networkx as nx
 import requests
 import streamlit as st
+import streamlit.components.v1 as components
+
+_DASHBOARD_DIR = Path(__file__).resolve().parent
+if str(_DASHBOARD_DIR) not in sys.path:
+    sys.path.insert(0, str(_DASHBOARD_DIR))
+
+from panorama import build_panorama_html
 
 
 # ============================================================
@@ -666,7 +675,7 @@ for col, (label, value, note) in zip(cols, values):
 # ============================================================
 
 overview_tab, topology_tab, agent_tab, replay_tab, incident_tab, approvals_tab = st.tabs([
-    "OVERVIEW",
+    "PANORAMA",
     "FLEET / TOPOLOGY",
     "AGENT INSPECTOR",
     "TRACE REPLAY",
@@ -676,94 +685,21 @@ overview_tab, topology_tab, agent_tab, replay_tab, incident_tab, approvals_tab =
 
 
 # ============================================================
-# OVERVIEW
+# PANORAMA — UNE SEULE SCÈNE EN 5 COULOIRS
 # ============================================================
 
 with overview_tab:
-    left, right = st.columns([1.2, 1])
-
-    with left:
-        with st.container(border=True):
-            panel_title("SECURITY DECISIONS")
-
-            if decisions:
-                for item in sorted(
-                    decisions,
-                    key=lambda x: str(as_dict(x).get("timestamp", "")),
-                    reverse=True,
-                )[:12]:
-                    render_event(item, "decision")
-            else:
-                st.markdown(
-                    '<div class="empty">NO DECISION EVIDENCE FOR THIS MISSION</div>',
-                    unsafe_allow_html=True,
-                )
-
-    with right:
-        with st.container(border=True):
-            panel_title("DETECTION STREAM")
-
-            if alerts:
-                for item in alerts[:12]:
-                    render_event(item, "detection")
-            else:
-                st.markdown(
-                    '<div class="empty">NO DETECTION EVENTS AVAILABLE</div>',
-                    unsafe_allow_html=True,
-                )
-
-    left, right = st.columns([1, 1])
-
-    with left:
-        with st.container(border=True):
-            panel_title("EVENT OUTCOMES")
-            if outcomes:
-                st.bar_chart(outcomes)
-            else:
-                st.markdown(
-                    '<div class="empty">NO OUTCOME STATISTICS</div>',
-                    unsafe_allow_html=True,
-                )
-
-    with right:
-        with st.container(border=True):
-            panel_title("DETECTION SEVERITY")
-            if severities:
-                st.bar_chart(severities)
-            else:
-                st.markdown(
-                    '<div class="empty">NO SEVERITY CLASSIFICATION</div>',
-                    unsafe_allow_html=True,
-                )
-
-    with st.container(border=True):
-        panel_title("FLEET / COMPONENT INVENTORY")
-
-        components = [
-            ("M1", "Agent Identity Registry"),
-            ("M2", "Delegation Chain"),
-            ("M3", "Intent Compiler"),
-            ("M4", "Abuse Detection"),
-            ("M5", "MCP Gateway / Policy Engine"),
-            ("M6", "Forensic Audit"),
-            ("LAB", "LangGraph / FastMCP"),
-        ]
-
-        for code, name in components:
-            st.markdown(
-                f"""
-                <div class="event">
-                  <span style="color:{AMBER}">{code}</span>
-                  &nbsp; <span class="event-name">{name}</span>
-                  <span style="float:right;color:{MUTED}">ARCHITECTURE COMPONENT</span>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-
-        st.caption(
-            "Inventaire architectural du projet, pas une mesure de disponibilité runtime."
-        )
+    components.html(
+        build_panorama_html(
+            mission_id=selected_mission,
+            forensic=forensic if forensic else None,
+            alerts=alerts,
+            approvals=approval_records,
+            rule_catalog=rule_catalog,
+        ),
+        height=1520,
+        scrolling=False,
+    )
 
 
 # ============================================================

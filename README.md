@@ -17,7 +17,7 @@ detects abusive behaviour, and reconstructs verifiable evidence for each mission
 | Execution | MCP tools (`list_resources`, `read_resource`, `write_resource`), simulated S3 resources (`cloud-sim`) and CloudTrail-format audit events (`GetObject` / `PutObject`), human approval workflow | `lab/cloud_sim/`, `lab/agents/graph.py`, `backend/app/modules/approvals/` |
 | M4 - Detection | Five Sigma rules mapped to OWASP/ATLAS (excessive permissions, unauthorized access, delegation escalation, prompt injection, expired permission reuse); mappings exposed by `/monitoring/rules` and alerts | `lab/detection/` |
 | Audit & forensics | OpenTelemetry spans, decision journal, detections and CloudTrail events persisted in PostgreSQL; mission-scoped correlation, agent-chain verification, scope incidents; optional local-LLM incident explanation (advisory only, never decides) | `lab/observability/`, `lab/audit/`, `lab/forensics/` |
-| M6 - Forensic dashboard | Read-only SOC console: mission registry, approvals, alerts enriched with Sigma rules, delegation topology, evidence timeline, incident view with responsible agent/hop, anomalies and evidence | `dashboard/app.py` (Streamlit), `lab/forensics/dashboard.html` |
+| M6 - Forensic dashboard | Read-only SOC console: panoramic 5-lane mission scene (evidence-driven replay), mission registry, approvals, alerts enriched with Sigma rules, delegation topology, evidence timeline, incident view with responsible agent/hop, anomalies and evidence | `dashboard/app.py` (Streamlit), `dashboard/panorama.py`, `lab/forensics/dashboard.html` |
 
 Decisions are deterministic: `ALLOW` executes and is audited, `REQUIRE_APPROVAL`
 waits for a human, `DENY` blocks, logs and raises an M4 alert. The LLM never
@@ -117,6 +117,27 @@ with no incident, and `scope_escalation_blocked` is `true` (a token exchange
 requesting wider scope is rejected). The mission appears in the SOC console
 under `FLEET / TOPOLOGY` with its M2 graph.
 
+### Panoramic mission view (SOC dashboard)
+
+The default `PANORAMA` tab renders one scene in five lanes connected by arrows:
+
+1. Intention and identity: user → M3 intent compiler → M1 agent registry / mission token.
+2. Delegation: main agent → sub-agent A → sub-agent B, with the token level on every hop.
+3. Policy enforcement: M5 gateway ↔ policy engine (R1–R7) with `ALLOW`, `DENY` or `REQUIRE_APPROVAL`.
+4. Execution: MCP tools → simulated storage → CloudTrail events.
+5. Audit: OpenTelemetry traces, decision journal, M4 detection and M6 attribution.
+
+The scene is driven only by persisted mission evidence. Nodes and arrows light
+up in the real timestamp order, a node with no evidence stays grey and is never
+animated for decoration, and the responsible agent turns red when its
+attribution is reached. Clicking any node or arrow shows its evidence (raw
+payload, fields and timestamps). The `REJOUER` controls and time slider replay
+the mission step by step for live commentary; timeline states (for example
+`PENDING` → `APPROVED` for human validation, or `ÉVALUATION` → verdict for the
+gateway) reflect only events up to the current cursor. The other tabs remain
+available for fleet topology, agent inspection, trace replay, incidents and
+approvals.
+
 ### Human validation at mission bootstrap
 
 `POST /missions/bootstrap` requires the `X-Human-Approval-Token` header. The
@@ -165,7 +186,8 @@ proposal becomes `REQUIRES_HUMAN_APPROVAL`.
     pytest -q
 
 - `backend/tests/` - identity, tokens, delegation, token exchange, intent,
-  approvals, missions, monitoring API and security.
+  approvals, missions, monitoring API, security and the panoramic scene
+  builder/timeline (`backend/tests/test_panorama.py`).
 - `lab/tests/` - gateway, OPA parity, MCP server, attack scenarios, evaluation
   profiles, detection, audit, forensics, tracing and correlation.
 - The B3 tests call the real OPA service (`OPA_URL`, default
