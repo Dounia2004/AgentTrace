@@ -235,7 +235,9 @@ def evaluate_access(
         )
 
     constraints = payload.get("constraints", {})
-    max_depth = constraints.get("max_depth", 3)
+    # Token exchange decrements max_depth at each hop, so the claim carries
+    # the remaining budget. Rebuild the mission limit by adding the hop.
+    max_depth = constraints.get("max_depth", 3) + hop
 
     user_request = getattr(meta, "user_request", None)
     intent_resources = []

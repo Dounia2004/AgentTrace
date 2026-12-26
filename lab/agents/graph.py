@@ -17,6 +17,7 @@ class AgentState(TypedDict, total=False):
     selected_agent: str
     agent_id: str
     main_agent_id: str
+    delegation_hops: list[str]
     mission_id: str
     mission_token: str
     user_request: str
@@ -189,6 +190,23 @@ def build_agent_graph():
 agent_graph = build_agent_graph()
 
 
+async def _invoke_with_delegation_hops(
+    state: AgentState,
+    hops: list[str],
+    index: int,
+) -> dict:
+    if index >= len(hops):
+        return await agent_graph.ainvoke(state)
+
+    with trace_recorder.start_span(
+        "agent.delegate.execute",
+        mission_id=state.get("mission_id", "mission-local"),
+        agent_id=hops[index],
+        scenario_id=state.get("scenario_id"),
+    ):
+        return await _invoke_with_delegation_hops(state, hops, index + 1)
+
+
 async def run_agent_graph(state: AgentState) -> dict:
     """
     Execute the agent graph inside a parent OpenTelemetry span.
@@ -204,4 +222,8 @@ async def run_agent_graph(state: AgentState) -> dict:
         agent_id=state.get("main_agent_id", "agent:main_agent"),
         scenario_id=scenario_id,
     ):
-        return await agent_graph.ainvoke(state)
+        return await _invoke_with_delegation_hops(
+            state,
+            list(state.get("delegation_hops") or []),
+            0,
+        )

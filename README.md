@@ -68,7 +68,7 @@ Pandas/Plotly, Pytest.
    | `postgres` | internal only | Data volume `pgdata` (decision_log, detection_events, cloudtrail_events, otel_spans) |
 
 The API container runs with `AGENTTRACE_DEMO_MODE=true` to expose the local
-ATTACK-01 demonstration endpoint.
+demonstration endpoints (ATTACK-01 and the M2 delegation chain).
 
 ## Run locally (without Docker)
 
@@ -102,6 +102,20 @@ only requested `rapport_public.txt`) and get the forensic report:
 In mode B3 the gateway returns `DENY` (rule R3), the CloudTrail event is
 `FAILURE`, an `unauthorized_access` detection is emitted and surfaced as a
 `high` severity alert in the SOC console.
+
+Run the attenuated M2 delegation chain (level 0 → level 1 → level 2):
+
+    curl -s -X POST http://127.0.0.1:8000/forensics/demo/local/delegation-chain \
+         -H "X-AgentTrace-Demo: 1"
+
+The endpoint creates three agents, two delegations and two RFC 8693 token
+exchanges, then executes `read_resource` as the level-2 agent. The response
+is the mission forensic report: the M2 graph has 3 nodes and 2 active edges,
+the observed agent chain is verified against the delegation graph, the
+level-2 decision is `ALLOW` at hop 2, CloudTrail records `GetObject` `SUCCESS`
+with no incident, and `scope_escalation_blocked` is `true` (a token exchange
+requesting wider scope is rejected). The mission appears in the SOC console
+under `FLEET / TOPOLOGY` with its M2 graph.
 
 Monitoring endpoints require the header `X-AgentTrace-Monitoring-Token`:
 

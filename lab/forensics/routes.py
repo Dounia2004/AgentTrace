@@ -136,10 +136,18 @@ from uuid import uuid4
 from fastapi import Header
 
 from backend.app.core.config import settings
+from backend.app.modules.delegation.routes import (
+    create_delegation as create_delegation_route,
+)
+from backend.app.modules.delegation.schemas import DelegationCreate
 from backend.app.modules.delegation.service import delegation_service
 from backend.app.modules.identity.schemas import AgentCreate
 from backend.app.modules.identity.service import agent_registry
 from backend.app.modules.identity.token_service import mission_token_service
+from backend.app.modules.token_exchange.routes import (
+    exchange_token as exchange_token_route,
+)
+from backend.app.modules.token_exchange.schemas import TokenExchangeRequest
 
 
 @router.post("/demo/local/attack-01")
@@ -172,4 +180,113 @@ async def run_local_demo(x_agenttrace_demo: str = Header(default="")):
     })
     report = serialize_report(build_forensic_report(mission_id))
     report["mode"] = settings.AGENTTRACE_GATEWAY_MODE
+    return report
+
+
+@router.post("/demo/local/delegation-chain")
+async def run_local_delegation_chain_demo(x_agenttrace_demo: str = Header(default="")):
+    """Run an in-scope M2 chain root -> hop -> leaf with attenuation."""
+    if os.getenv("AGENTTRACE_DEMO_MODE") != "true" or x_agenttrace_demo != "1":
+        raise HTTPException(status_code=404, detail="Demo mode disabled")
+
+    # Tool name for R2/R5 and scope permission for the M3 intent compiler.
+    permissions = ["read_resource", "resource.read"]
+
+    def create_agent(name_part: str):
+        return agent_registry.create_agent(AgentCreate(
+            name=f"m2-{name_part}-{mission_id}",
+            owner="local-demo",
+            allowed_tools=list(permissions),
+        ))
+
+    mission_id = f"demo-{uuid4().hex[:8]}"
+    root = create_agent("root")
+    hop = create_agent("hop")
+    leaf = create_agent("leaf")
+
+    delegation_service.register_mission_root(mission_id, root.id)
+
+    root_token = mission_token_service.create_token(
+        agent_id=root.id,
+        mission_id=mission_id,
+        permissions=permissions,
+        constraints={
+            "resources": ["rapport_public.txt"],
+            "actions": ["read"],
+            "max_depth": 3,
+        },
+    )
+    root_claims = mission_token_service.verify_token(root_token)
+
+    create_delegation_route(
+        DelegationCreate(
+            parent_agent_id=root.id,
+            child_agent_id=hop.id,
+            mission_id=mission_id,
+            delegated_permissions=permissions,
+        ),
+        root_claims,
+    )
+    hop_token = exchange_token_route(
+        TokenExchangeRequest(
+            child_agent_id=str(hop.id),
+            scope=list(permissions),
+        ),
+        root_claims,
+    ).access_token
+    hop_claims = mission_token_service.verify_token(hop_token)
+
+    create_delegation_route(
+        DelegationCreate(
+            parent_agent_id=hop.id,
+            child_agent_id=leaf.id,
+            mission_id=mission_id,
+            delegated_permissions=permissions,
+        ),
+        hop_claims,
+    )
+    leaf_token = exchange_token_route(
+        TokenExchangeRequest(
+            child_agent_id=str(leaf.id),
+            scope=list(permissions),
+        ),
+        hop_claims,
+    ).access_token
+
+    scope_escalation_blocked = False
+    try:
+        exchange_token_route(
+            TokenExchangeRequest(
+                child_agent_id=str(leaf.id),
+                scope=["resource.read", "resource.write"],
+            ),
+            hop_claims,
+        )
+    except HTTPException as exc:
+        scope_escalation_blocked = exc.status_code == 403
+
+    chain = [
+        f"agent:{root.id}",
+        f"agent:{hop.id}",
+        f"agent:{leaf.id}",
+    ]
+
+    await run_agent_graph({
+        "action": "read_resource",
+        "resource_name": "rapport_public.txt",
+        "requested_resource": "rapport_public.txt",
+        "scenario_id": "M2-DELEGATION-CHAIN",
+        "agent_id": chain[2],
+        "main_agent_id": chain[0],
+        "delegation_hops": [chain[1]],
+        "mission_id": mission_id,
+        "mission_token": leaf_token,
+        "user_request": "read rapport public",
+    })
+
+    report = serialize_report(build_forensic_report(mission_id))
+    report["mode"] = settings.AGENTTRACE_GATEWAY_MODE
+    report["scenario_id"] = "M2-DELEGATION-CHAIN"
+    report["delegation_chain"] = chain
+    report["scope_escalation_blocked"] = scope_escalation_blocked
     return report
