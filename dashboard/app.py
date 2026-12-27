@@ -40,7 +40,7 @@ from insights import (
     build_trace_graph_html,
     filter_evaluation_rows,
 )
-from panorama import build_panorama_data
+from panorama import build_panorama_data, build_panorama_html
 from soc_model import (
     agents_inventory,
     forensic_sections,
@@ -52,22 +52,8 @@ from soc_model import (
 # CONFIGURATION
 # ============================================================
 
-TAB_EVALS = "ÉVALUATIONS"
-TAB_PERFORMANCE = "PERFORMANCE"
-TAB_TRACE = "AGENT TRACE"
-TAB_LABELS = [TAB_EVALS, TAB_PERFORMANCE, TAB_TRACE]
-TAB_KEY = "dashboard_tabs"
-
-VIEW_TABS = {
-    "evaluations": TAB_EVALS,
-    "performance": TAB_PERFORMANCE,
-    "graph": TAB_TRACE,
-    "topology": TAB_TRACE,
-    "trace": TAB_TRACE,
-}
-
 st.set_page_config(
-    page_title="AgentTrace | Évaluations · Performance · Trace",
+    page_title="AgentTrace | Agent Trace · Évaluations · Performance",
     page_icon="◈",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -687,16 +673,12 @@ def apply_query_params():
     if isinstance(view, list):
         view = view[0] if view else None
     mission = str(mission or "")
-    view = str(view or "").lower()
+    hide_view = str(view or "").lower()
     if mission and mission in mission_ids:
         st.session_state["mission_selector"] = mission
         st.session_state["query_pinned_mission"] = mission
-        if view in VIEW_TABS:
-            st.session_state[TAB_KEY] = VIEW_TABS[view]
-    elif view in VIEW_TABS:
-        st.session_state[TAB_KEY] = VIEW_TABS[view]
     try:
-        if mission or view:
+        if mission or hide_view:
             st.query_params.clear()
     except Exception:
         pass
@@ -727,7 +709,7 @@ st.markdown(
     <div class="topline">
       <div>
         <div class="brand">AGENT<span>TRACE</span></div>
-        <div class="eyebrow">ÉVALUATIONS · PERFORMANCE · AGENT TRACE</div>
+        <div class="eyebrow">AGENT TRACE · ÉVALUATIONS · PERFORMANCE</div>
       </div>
       <div style="text-align:right">
         <span class="status status-green">READ-ONLY CONSOLE</span>
@@ -949,7 +931,7 @@ def render_evaluations_tab(missions_data):
         <div class="eval-page-head">
           <div>
             <div class="eval-page-title">ÉVALUATIONS</div>
-            <div class="eval-page-sub">Résultats d'évaluation des missions AgentTrace persistées</div>
+            <div class="eval-page-sub">Résultats d'évaluation des missions AgentTrace persistées · mise à jour automatique des données récentes</div>
           </div>
           <div class="eval-page-chip">FENÊTRE {escape(str(overview.get("windowLabel") or "—"))} · {len(rows)} MISSION(S) PERSISTÉE(S)</div>
         </div>
@@ -1124,7 +1106,7 @@ def render_performance_tab(missions_data):
 # AGENT TRACE — trace graph
 # ============================================================
 
-def render_trace_tab(trace_graph, selected_mission):
+def render_trace_tab(trace_graph, selected_mission, panorama_data):
     if not selected_mission:
         st.info("Aucune mission avec preuve persistée disponible.")
         return
@@ -1137,7 +1119,7 @@ def render_trace_tab(trace_graph, selected_mission):
         <div class="eval-page-head">
           <div>
             <div class="eval-page-title">AGENT TRACE</div>
-            <div class="eval-page-sub">Qui a agi, quand, et ce qui a été émis vers l'AgentTrace Store</div>
+            <div class="eval-page-sub">Vue panoramique détaillée · qui a agi, quand, et ce qui a été émis vers l'AgentTrace Store</div>
           </div>
           <div class="eval-page-chip">MISSION {mission_id} · {scenario} · {mode}</div>
         </div>
@@ -1153,27 +1135,24 @@ def render_trace_tab(trace_graph, selected_mission):
         height=620,
         scrolling=False,
     )
+    st.markdown(
+        '<div class="section-title">VISUALISATION PANORAMIQUE DÉTAILLÉE · 5 COUCHES '
+        '(CLIQUER SUR UN NŒUD, UNE CONNEXION, UNE ÉTAPE OU UN ÉVÉNEMENT)</div>',
+        unsafe_allow_html=True,
+    )
+    components.html(
+        build_panorama_html(data=panorama_data),
+        height=3100,
+        scrolling=False,
+    )
 
 
 # ============================================================
-# MAIN TABS
+# SINGLE PAGE — AGENT TRACE, ÉVALUATIONS, PERFORMANCE
 # ============================================================
 
-if TAB_KEY not in st.session_state:
-    st.session_state[TAB_KEY] = TAB_EVALS
+render_trace_tab(trace_graph, selected_mission, panorama_data)
 
-tabs = st.tabs(
-    TAB_LABELS,
-    key=TAB_KEY,
-    on_change="rerun",
-    default=TAB_EVALS,
-)
+render_evaluations_tab(missions_data)
 
-with tabs[0]:
-    render_evaluations_tab(missions_data)
-
-with tabs[1]:
-    render_performance_tab(missions_data)
-
-with tabs[2]:
-    render_trace_tab(trace_graph, selected_mission)
+render_performance_tab(missions_data)

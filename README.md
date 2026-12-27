@@ -17,7 +17,7 @@ detects abusive behaviour, and reconstructs verifiable evidence for each mission
 | Execution | MCP tools (`list_resources`, `read_resource`, `write_resource`), simulated S3 resources (`cloud-sim`) and CloudTrail-format audit events (`GetObject` / `PutObject`), human approval workflow | `lab/cloud_sim/`, `lab/agents/graph.py`, `backend/app/modules/approvals/` |
 | M4 - Detection | Five Sigma rules mapped to OWASP/ATLAS (excessive permissions, unauthorized access, delegation escalation, prompt injection, expired permission reuse); mappings exposed by `/monitoring/rules` and alerts | `lab/detection/` |
 | Audit & forensics | OpenTelemetry spans, decision journal, detections and CloudTrail events persisted in PostgreSQL; mission-scoped correlation, agent-chain verification, scope incidents; optional local-LLM incident explanation (advisory only, never decides) | `lab/observability/`, `lab/audit/`, `lab/forensics/` |
-| M6 - Forensic dashboard | Read-only Streamlit dashboard restricted to three reference elements adapted to persisted missions: **ÉVALUATIONS** (dark filter panel, toolbar with columns/density/CSV export/search and evaluation table with score pills, tool chips, tool-status bars, session IDs and `Voir` action), **PERFORMANCE** (30-day Performance Overview dual-axis chart and four key-statistics cards) and **AGENT TRACE** (chronological agent nodes with status-coloured borders, numbered execution-order edges to a gold-bordered AgentTrace Store reporting the real persisted event count and real M2 chain status, never a simulated hash chain). Backend data comes exclusively from the monitoring API (no direct database access) | `dashboard/app.py` (Streamlit), `dashboard/insights.py` (evaluation rows/filters/CSV, performance overview + charts, key stats, AGENT TRACE STORE graph, evaluation table HTML), `dashboard/soc_model.py` + `dashboard/panorama.py` (mission data preparation for the trace graph), monitoring endpoints in `backend/app/modules/monitoring/` |
+| M6 - Forensic dashboard | Read-only single-page Streamlit dashboard restricted to three reference elements adapted to persisted missions, ordered: **AGENT TRACE** panoramic detailed view (chronological agent nodes with status-coloured borders, numbered execution-order edges to a gold-bordered AgentTrace Store reporting the real persisted event count and real M2 chain status, never a simulated hash chain, plus the embedded 5-layer animated panorama), **ÉVALUATIONS** auto-refreshed (dark filter panel, toolbar with columns/density/CSV export/search and evaluation table with score pills, tool chips, tool-status bars, session IDs and `Voir` action) and **PERFORMANCE** (30-day Performance Overview dual-axis chart and four key-statistics cards). Backend data comes exclusively from the monitoring API (no direct database access) | `dashboard/app.py` (Streamlit), `dashboard/insights.py` (evaluation rows/filters/CSV, performance overview + charts, key stats, AGENT TRACE STORE graph, evaluation table HTML), `dashboard/soc_model.py` + `dashboard/panorama.py` (mission data preparation and panoramic scene for AGENT TRACE), monitoring endpoints in `backend/app/modules/monitoring/` |
 
 Decisions are deterministic: `ALLOW` executes and is audited, `REQUIRE_APPROVAL`
 waits for a human, `DENY` blocks, logs and raises an M4 alert. The LLM never
@@ -64,7 +64,7 @@ Pandas/Plotly, Pytest.
    |---|---|---|
    | `agenttrace-api` | http://127.0.0.1:8000 (docs: `/docs`) | Runs in mode B3 with OPA at `http://opa:8181`, persists evidence to PostgreSQL |
    | `opa` | http://127.0.0.1:8181 | Loads `lab/gateway/policies/agenttrace.rego` |
-   | `agenttrace-dashboard` | http://127.0.0.1:8502 | Streamlit dashboard with three tabs (ÉVALUATIONS, PERFORMANCE, AGENT TRACE), auto-refresh every 2s by default, authenticated with `AGENTTRACE_MONITORING_TOKEN` |
+   | `agenttrace-dashboard` | http://127.0.0.1:8502 | Single-page Streamlit dashboard ordered AGENT TRACE (panoramic detailed view), ÉVALUATIONS (auto-refreshed filter panel + table), PERFORMANCE (overview + key statistics), auto-refresh every 2s by default, authenticated with `AGENTTRACE_MONITORING_TOKEN` |
    | `postgres` | internal only | Data volume `pgdata` (decision_log, detection_events, cloudtrail_events, otel_spans) |
 
 The API container runs with `AGENTTRACE_DEMO_MODE=true` to expose the local
@@ -150,9 +150,10 @@ Data processing is separated from display:
   and four key-statistics cards), and `build_agent_trace_graph` /
   `build_trace_graph_html` / `build_evaluations_table_html` (AGENT TRACE
   STORE graph and evaluation table).
-- `dashboard/app.py` renders the three tabs (ÉVALUATIONS, PERFORMANCE,
-  AGENT TRACE), owns API fetching/caching, the sidebar mission selection,
-  query-param links (`?mission=...&view=...`) and the periodic refresh.
+- `dashboard/app.py` renders the single page (AGENT TRACE panoramic detailed
+  view, auto-refreshed ÉVALUATIONS, PERFORMANCE), owns API fetching/caching,
+  the sidebar mission selection, query-param links (`?mission=...&view=...`)
+  and the periodic refresh.
 
 #### Mission selection and controlled refresh
 
@@ -177,27 +178,34 @@ appear without a manual reload and without excessive API calls or duplicate
 events. Network errors, unavailable sources, missing token and missions
 without data produce explicit messages.
 
-#### Three functional tabs
+#### Single-page layout
 
-The Streamlit app intentionally renders only the three reference dashboard
-elements, adapted to real persisted AgentTrace missions (no fabricated data):
+The Streamlit app intentionally renders a single page containing only the
+three reference dashboard elements, adapted to real persisted AgentTrace
+missions (no fabricated data), in this order:
 
-| Tab | Content |
+| Section | Content |
 |---|---|
-| **ÉVALUATIONS** | Dark filter panel (ÉVALUATION ID, NOM DE L'ÉVALUATION, OUTIL SUIVI, PLAGE DE SCORE, STATUT OUTIL, RÉINITIALISER), toolbar (COLONNES, active-filter/row counter, DENSITÉ, EXPORTER CSV, RECHERCHE) and evaluation table of persisted missions with score pills, tool chips, tool-status progress/percentage/count, session ID and `Voir` action |
-| **PERFORMANCE** | 30-day Performance Overview chart (purple proofs area, blue missions bars, green evaluations line, dual axes, legend) and four key-statistics cards |
-| **AGENT TRACE** | AGENT TRACE STORE graph of the mission selected in the sidebar: chronological agent nodes with status-coloured borders, numbered execution-order edges to a gold-bordered store reporting the real persisted event count and real M2 validation status |
+| **1. AGENT TRACE** | Detailed panoramic view of the mission selected in the sidebar: AGENT TRACE STORE graph (chronological agent nodes with status-coloured borders, numbered execution-order edges to a gold-bordered store reporting the real persisted event count and real M2 validation status) followed by the embedded 5-layer animated panorama (`build_panorama_html`) |
+| **2. ÉVALUATIONS** | Auto-refreshed dark filter panel (ÉVALUATION ID, NOM DE L'ÉVALUATION, OUTIL SUIVI, PLAGE DE SCORE, STATUT OUTIL, RÉINITIALISER), toolbar (COLONNES, active-filter/row counter, DENSITÉ, EXPORTER CSV, RECHERCHE) and evaluation table of persisted missions with score pills, tool chips, tool-status progress/percentage/count, session ID and `Voir` action |
+| **3. PERFORMANCE** | 30-day Performance Overview chart (purple proofs area, blue missions bars, green evaluations line, dual axes, legend) and four key-statistics cards |
 
-The former OVERVIEW, FLEET TOPOLOGY, AGENT INSPECTOR, TRACE REPLAY and
-INCIDENTS / FORENSICS tabs were removed. `dashboard/soc_model.py` and
-`dashboard/panorama.py` remain as data-preparation layers for the trace graph
-(`build_panorama_data`, `agents_inventory`, `normalize_timeline`,
-`forensic_sections`).
+The live fragment polls the monitoring API every `AGENTTRACE_DASHBOARD_REFRESH_SECONDS`
+(2s by default); when missions, alerts, approvals, rules or the selected
+mission forensic report change, the cache is cleared and the page reruns, so
+the ÉVALUATIONS table and PERFORMANCE cards always reflect the latest persisted
+data. The former OVERVIEW, FLEET TOPOLOGY, AGENT INSPECTOR, TRACE REPLAY and
+INCIDENTS / FORENSICS tabs were removed; `dashboard/soc_model.py` and
+`dashboard/panorama.py` remain as data-rendering layers for the AGENT TRACE
+section (`build_panorama_data`, `build_panorama_html`, `agents_inventory`,
+`normalize_timeline`, `forensic_sections`).
 
-#### ÉVALUATIONS — performance overview, key statistics and evaluation table
+#### ÉVALUATIONS — auto-refreshed evaluation table
 
-The ÉVALUATIONS space adapts the three reference dashboard elements to real
-persisted AgentTrace missions (no fabricated data):
+The ÉVALUATIONS and PERFORMANCE sections adapt the reference dashboard
+elements to real persisted AgentTrace missions (no fabricated data).
+
+The PERFORMANCE section (at the end of the page) contains:
 
 - **Performance Overview (30 last days)** — the window ends at today's UTC
   date or the latest persisted activity, whichever is later. Each mission
@@ -211,6 +219,9 @@ persisted AgentTrace missions (no fabricated data):
 - **Statistiques clés** — four cards: missions evaluated in the window,
   proofs traced, unique scenarios observed, and security profiles observed
   (the note lists only profiles actually present, e.g. `B0 · B3 observés`).
+
+The ÉVALUATIONS section (auto-refreshed) contains:
+
 - **Filtres** — dark panel with ÉVALUATION ID (`mission_id`), NOM DE
   L'ÉVALUATION (scenario or mission name), OUTIL SUIVI (tools from persisted
   `tool_events`, plus `Aucun outil`), PLAGE DE SCORE (`1 · Réussi`,
@@ -229,7 +240,7 @@ persisted AgentTrace missions (no fabricated data):
   Statut outil (progress bar, `% succès` computed as ALLOW / total tool
   decisions, cyan call-count badge, detail such as `3/3 ALLOW` or
   `0/1 ALLOW · 1 DENY`), Session ID (`mission_id`) and Actions (`Voir` opens
-  the mission as AGENT TRACE STORE graph in the AGENT TRACE tab).
+  the mission as AGENT TRACE panoramic detailed view at the top of the page).
 - **Scoring rules adapted to AgentTrace** — an attack scenario (`ATTACK*`)
   scores `1` when blocked (`last_outcome=DENY` or `last_access=FAILURE` or an
   M4 detection without successful access) and `0` when allowed, succeeded or
@@ -239,8 +250,8 @@ persisted AgentTrace missions (no fabricated data):
 
 #### AGENT TRACE STORE — trace graph
 
-The AGENT TRACE tab renders a compact trace graph explaining **who acted, in what order, and what was emitted** for the
-selected mission:
+The AGENT TRACE section at the top of the page renders a compact trace graph explaining **who acted, in what order, and what was emitted** for the
+selected mission, followed by the detailed panoramic scene:
 
 - **Agent nodes** are ordered chronologically by their first recorded event
   and drawn as dark boxes whose border and status line reflect the actual
@@ -268,8 +279,9 @@ selected mission:
 `dashboard/soc_model.py` still provides the NetworkX architecture model,
 chronological timeline, agent inventory and forensic sections, and
 `dashboard/panorama.py` builds the mission-scoped panorama data consumed by
-the AGENT TRACE graph. These builders are not displayed as separate tabs
-anymore; they only prepare truthful mission evidence for the three tabs.
+the AGENT TRACE section and its detailed panorama. These builders no longer
+own separate tabs; they only prepare and render truthful mission evidence for
+the single page.
 
 #### Validation criteria mapping
 
@@ -279,7 +291,7 @@ anymore; they only prepare truthful mission evidence for the three tabs.
 | 2. Performance overview and key statistics reflect persisted missions | PERFORMANCE 30-day dual-axis chart and four cards computed from `/monitoring/missions` evidence |
 | 3. Evaluation table filters, scoring and export work | `build_evaluation_rows` / `filter_evaluation_rows` / `build_evaluation_csv` with ÉVALUATIONS filter panel, toolbar, density, columns and `Voir` action |
 | 4. Trace graph shows who acted, when and what was emitted | AGENT TRACE STORE graph in AGENT TRACE: chronological agent nodes, numbered execution-order edges, real M2 chain status, no simulated hash chain |
-| 5. Mission pinned from the table | `Voir` links to `?mission=<id>&view=graph`, selecting the mission and opening AGENT TRACE before the query string is cleared |
+| 5. Mission pinned from the table | `Voir` links to `?mission=<id>&view=graph`, selecting the mission and reloading the single page on its AGENT TRACE section before the query string is cleared |
 | 6. Empty or missing evidence | Explicit absence messages or an empty store graph, never an invented chain |
 
 Tests: `backend/tests/test_soc_model.py` covers the data builders used by the
