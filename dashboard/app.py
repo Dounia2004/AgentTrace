@@ -16,6 +16,32 @@ if str(_DASHBOARD_DIR) not in sys.path:
     sys.path.insert(0, str(_DASHBOARD_DIR))
 
 from panorama import build_panorama_data, build_panorama_html
+from insights import (
+    COLUMNS_ALL,
+    COLUMNS_ESSENTIAL,
+    DENSITY_COMPACT,
+    DENSITY_COMFORT,
+    MISSION_ALL,
+    SCORE_ALL,
+    SCORE_FAIL,
+    SCORE_PASS,
+    STATUS_ALL,
+    STATUS_FULL,
+    STATUS_NONE,
+    STATUS_PARTIAL,
+    STATUS_ZERO,
+    TOOL_ALL,
+    TOOL_NONE,
+    build_agent_trace_graph,
+    build_evaluation_csv,
+    build_evaluation_rows,
+    build_evaluations_table_html,
+    build_key_stats_html,
+    build_performance_html,
+    build_performance_overview,
+    build_trace_graph_html,
+    filter_evaluation_rows,
+)
 from soc_model import (
     LAYERS,
     STATE_LABELS,
@@ -40,12 +66,14 @@ from soc_model import (
 # ============================================================
 
 TAB_OVERVIEW = "OVERVIEW"
+TAB_EVALS = "ÉVALUATIONS"
 TAB_TOPOLOGY = "FLEET TOPOLOGY"
 TAB_AGENTS = "AGENT INSPECTOR"
 TAB_REPLAY = "TRACE REPLAY"
 TAB_FORENSICS = "INCIDENTS / FORENSICS"
 TAB_LABELS = [
     TAB_OVERVIEW,
+    TAB_EVALS,
     TAB_TOPOLOGY,
     TAB_AGENTS,
     TAB_REPLAY,
@@ -694,6 +722,356 @@ st.markdown(
         line-height: 1.55;
         margin-top: 8px;
     }}
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+st.markdown(
+    """
+    <style>
+    .eval-page-head {
+        display: flex;
+        align-items: flex-end;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+        margin: 2px 0 8px 0;
+    }
+    .eval-page-title {
+        color: #e6e9ed;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 22px;
+        font-weight: 700;
+        letter-spacing: 1.2px;
+    }
+    .eval-page-sub {
+        color: #84909c;
+        font-size: 11px;
+        margin-top: 4px;
+    }
+    .eval-page-chip {
+        color: #e5a542;
+        border: 1px solid #725528;
+        background: #1a1610;
+        border-radius: 4px;
+        padding: 4px 8px;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 9px;
+        letter-spacing: .8px;
+    }
+
+    .ks-grid {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 12px;
+        margin: 2px 0 14px 0;
+    }
+    @media (max-width: 1100px) {
+        .ks-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    .ks-card {
+        background: #101419;
+        border: 1px solid #29313a;
+        border-radius: 10px;
+        padding: 14px 16px;
+        display: flex;
+        align-items: center;
+        gap: 13px;
+        min-width: 0;
+    }
+    .ks-icon {
+        width: 40px;
+        height: 40px;
+        border-radius: 9px;
+        border: 1px solid #29313a;
+        background: #0d1116;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex: 0 0 auto;
+    }
+    .ks-body { min-width: 0; }
+    .ks-label {
+        color: #9aa5b1;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 9px;
+        letter-spacing: 1px;
+        text-transform: uppercase;
+    }
+    .ks-value {
+        color: #e6e9ed;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 25px;
+        font-weight: 700;
+        line-height: 1.15;
+        margin-top: 4px;
+    }
+    .ks-note {
+        color: #71808e;
+        font-size: 9.5px;
+        margin-top: 3px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
+    .st-key-eval_filters {
+        background: #101419;
+        border: 1px solid #29313a;
+        border-radius: 10px;
+        padding: 14px 16px 12px 16px;
+        margin: 0 0 10px 0;
+    }
+    .st-key-eval_filters [data-testid="stWidgetLabel"] p {
+        color: #84909c !important;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 8.5px !important;
+        letter-spacing: 1px;
+        text-transform: uppercase;
+    }
+    .st-key-eval_filters button {
+        background: #151b21;
+        border: 1px solid #3a4654;
+        color: #e6e9ed;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 9px;
+        letter-spacing: .8px;
+    }
+    .st-key-eval_toolbar {
+        margin: 2px 0 6px 0;
+    }
+    .st-key-eval_toolbar [data-testid="stWidgetLabel"] p {
+        color: #84909c !important;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 8.5px !important;
+        letter-spacing: 1px;
+        text-transform: uppercase;
+    }
+    .st-key-eval_toolbar button {
+        background: #151b21;
+        border: 1px solid #3a4654;
+        color: #e6e9ed;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 9px;
+        letter-spacing: .8px;
+    }
+    .eval-toolbar-meta {
+        color: #84909c;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 9px;
+        letter-spacing: .6px;
+        padding: 10px 0 9px 0;
+        white-space: nowrap;
+    }
+
+    .ev-table-wrap {
+        background: #101419;
+        border: 1px solid #29313a;
+        border-radius: 10px;
+        overflow-x: auto;
+        margin-top: 4px;
+    }
+    .ev-table {
+        width: 100%;
+        border-collapse: collapse;
+        min-width: 1180px;
+        font-size: 11px;
+    }
+    .ev-table thead th {
+        color: #84909c;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 8.5px;
+        font-weight: 600;
+        letter-spacing: .9px;
+        text-transform: uppercase;
+        text-align: left;
+        padding: 11px 12px;
+        border-bottom: 1px solid #29313a;
+        background: #0d1116;
+        white-space: nowrap;
+    }
+    .ev-table tbody tr {
+        border-bottom: 1px solid #1e2730;
+        transition: background .12s ease;
+    }
+    .ev-table tbody tr:hover { background: #131a21; }
+    .ev-table tbody tr:last-child { border-bottom: none; }
+    .ev-table td {
+        padding: 12px 12px;
+        vertical-align: middle;
+        color: #e6e9ed;
+    }
+    .ev-table-wrap.density-compact td { padding: 8px 12px; }
+    .ev-table-wrap.density-comfort td { padding: 14px 12px; }
+    .ev-ts, .ev-session {
+        color: #95a1ae !important;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 9.5px;
+        white-space: nowrap;
+    }
+    .ev-name {
+        color: #e6e9ed;
+        font-weight: 600;
+        font-size: 11.5px;
+        white-space: nowrap;
+    }
+    .ev-sub {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin-top: 4px;
+    }
+    .ev-sub .pill { font-size: 8px; padding: 2px 5px; }
+    .ev-kind {
+        color: #6f7b88;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 8px;
+        letter-spacing: .6px;
+    }
+    .ev-num {
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 11px;
+        color: #cfd6de;
+        text-align: center;
+    }
+    .ev-score-cell { text-align: center; }
+    .ev-score {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 26px;
+        height: 22px;
+        border-radius: 999px;
+        border: 1px solid #3a4654;
+        background: #0d1116;
+        color: #84909c;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 10.5px;
+        font-weight: 700;
+    }
+    .ev-score-green { color: #52bd8b; border-color: #285b45; background: #0f1815; }
+    .ev-score-red { color: #e16b6b; border-color: #663b3b; background: #1a1113; }
+    .ev-score-idle { color: #84909c; border-color: #29313a; background: #0d1116; }
+    .ev-tools { white-space: normal; }
+    .ev-chip {
+        display: inline-block;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 8.5px;
+        padding: 3px 7px;
+        border-radius: 4px;
+        border: 1px solid #29313a;
+        background: #0d1116;
+        color: #84909c;
+        margin: 2px 4px 2px 0;
+        white-space: nowrap;
+    }
+    .ev-chip-green { color: #52bd8b; border-color: #285b45; background: #0f1815; }
+    .ev-chip-red { color: #e16b6b; border-color: #663b3b; background: #1a1113; }
+    .ev-chip-amber { color: #e5a542; border-color: #725528; background: #1a1610; }
+    .ev-chip-blue { color: #6e9ed6; border-color: #2f4a68; background: #0f151d; }
+    .ev-muted { color: #71808e; font-size: 10px; font-style: italic; }
+    .ev-tool-row {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        white-space: nowrap;
+    }
+    .ev-progress {
+        width: 72px;
+        height: 5px;
+        border-radius: 999px;
+        background: #1c242d;
+        overflow: hidden;
+        flex: 0 0 auto;
+    }
+    .ev-progress-fill { height: 100%; border-radius: 999px; }
+    .ev-fill-green { background: #52bd8b; }
+    .ev-fill-red { background: #e16b6b; }
+    .ev-fill-amber { background: #e5a542; }
+    .ev-fill-idle { background: #4a5868; }
+    .ev-pct {
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 9.5px;
+        color: #9aa5b1;
+        min-width: 68px;
+    }
+    .ev-pct-green { color: #52bd8b; }
+    .ev-pct-red { color: #e16b6b; }
+    .ev-pct-amber { color: #e5a542; }
+    .ev-pct-idle { color: #71808e; }
+    .ev-count-badge {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 20px;
+        height: 19px;
+        padding: 0 5px;
+        border-radius: 5px;
+        background: #26c6da;
+        color: #062026;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 9px;
+        font-weight: 700;
+    }
+    .ev-tool-detail {
+        color: #6f7b88;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 8px;
+        margin-top: 4px;
+        white-space: nowrap;
+    }
+    .ev-actions {
+        white-space: nowrap;
+    }
+    .ev-action {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        height: 25px;
+        padding: 0 9px;
+        border-radius: 5px;
+        border: 1px solid #3a4654;
+        background: #151b21;
+        color: #cfd6de !important;
+        text-decoration: none !important;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 9px;
+        letter-spacing: .3px;
+        margin-right: 5px;
+        vertical-align: middle;
+    }
+    .ev-action:hover {
+        border-color: #5b9df9;
+        color: #ffffff !important;
+        background: #182230;
+    }
+    .ev-action-primary {
+        border-color: #2f4a68;
+        color: #8eb8e8 !important;
+        background: #0f151d;
+    }
+    .ev-action-icon {
+        padding: 0 8px;
+        font-size: 12px;
+    }
+    .ev-empty {
+        border: 1px dashed #29313a;
+        border-radius: 8px;
+        background: #0d1116;
+        color: #84909c;
+        padding: 18px 16px;
+        text-align: center;
+        font-size: 11.5px;
+        margin-top: 4px;
+    }
+    .ev-table-footer {
+        color: #6f7b88;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 8.5px;
+        letter-spacing: .3px;
+        padding: 7px 2px 0 2px;
+    }
     </style>
     """,
     unsafe_allow_html=True,
@@ -2236,14 +2614,197 @@ def render_edge_details(edge_id, panorama_data, forensic):
         )
 
 
+def _reset_eval_filters():
+    st.session_state["eval_f_mission"] = MISSION_ALL
+    st.session_state["eval_f_name"] = ""
+    st.session_state["eval_f_tool"] = TOOL_ALL
+    st.session_state["eval_f_score"] = SCORE_ALL
+    st.session_state["eval_f_status"] = STATUS_ALL
+    st.session_state["eval_f_search"] = ""
+
+
+def _eval_select(label, options, key, default):
+    if st.session_state.get(key) not in options:
+        st.session_state[key] = default
+    return st.selectbox(label, options=options, key=key)
+
+
+def render_evaluations(missions_data):
+    mission_items = [
+        item for item in safe_list(missions_data, "missions")
+        if isinstance(item, dict)
+    ]
+    rows = build_evaluation_rows(mission_items)
+    overview = build_performance_overview(mission_items)
+
+    st.markdown(
+        f"""
+        <div class="eval-page-head">
+          <div>
+            <div class="eval-page-title">ÉVALUATIONS</div>
+            <div class="eval-page-sub">Dashboard · Performance Overview &amp; résultats d'évaluation des missions AgentTrace</div>
+          </div>
+          <div class="eval-page-chip">FENÊTRE {escape(str(overview.get("windowLabel") or "—"))} · {len(rows)} MISSION(S) PERSISTÉE(S)</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    st.markdown(
+        '<div class="section-title">PERFORMANCE OVERVIEW · 30 DERNIERS JOURS</div>',
+        unsafe_allow_html=True,
+    )
+    components.html(
+        build_performance_html(overview),
+        height=400,
+        scrolling=False,
+    )
+
+    st.markdown(
+        '<div class="section-title">STATISTIQUES CLÉS</div>',
+        unsafe_allow_html=True,
+    )
+    st.markdown(build_key_stats_html(overview), unsafe_allow_html=True)
+
+    st.markdown(
+        '<div class="section-title">ÉVALUATIONS · FILTRES ET TABLE DES MISSIONS</div>',
+        unsafe_allow_html=True,
+    )
+
+    mission_options = [MISSION_ALL] + [row["missionId"] for row in rows]
+    tool_names = sorted({
+        item["name"]
+        for row in rows
+        for item in (row.get("tools") or [])
+        if isinstance(item, dict) and item.get("name")
+    })
+    tool_options = [TOOL_ALL] + tool_names + [TOOL_NONE]
+    score_options = [SCORE_ALL, SCORE_PASS, SCORE_FAIL]
+    status_options = [
+        STATUS_ALL, STATUS_FULL, STATUS_ZERO, STATUS_PARTIAL, STATUS_NONE,
+    ]
+    if "eval_f_name" not in st.session_state:
+        st.session_state["eval_f_name"] = ""
+    if "eval_f_search" not in st.session_state:
+        st.session_state["eval_f_search"] = ""
+
+    with st.container(key="eval_filters"):
+        f_cols = st.columns(
+            [1.15, 1.25, 1.15, 1.0, 1.0, 0.72],
+            vertical_alignment="bottom",
+        )
+        with f_cols[0]:
+            f_mission = _eval_select(
+                "ÉVALUATION ID", mission_options, "eval_f_mission", MISSION_ALL,
+            )
+        with f_cols[1]:
+            f_name = st.text_input(
+                "NOM DE L'ÉVALUATION",
+                key="eval_f_name",
+                placeholder="ex. ATTACK-01, M2-DELEGATION…",
+            )
+        with f_cols[2]:
+            f_tool = _eval_select(
+                "OUTIL SUIVI", tool_options, "eval_f_tool", TOOL_ALL,
+            )
+        with f_cols[3]:
+            f_score = _eval_select(
+                "PLAGE DE SCORE", score_options, "eval_f_score", SCORE_ALL,
+            )
+        with f_cols[4]:
+            f_status = _eval_select(
+                "STATUT OUTIL", status_options, "eval_f_status", STATUS_ALL,
+            )
+        with f_cols[5]:
+            st.button(
+                "RÉINITIALISER",
+                key="eval_reset",
+                on_click=_reset_eval_filters,
+                width="stretch",
+            )
+
+    with st.container(key="eval_toolbar"):
+        t_cols = st.columns(
+            [1.0, 1.0, 0.85, 0.85, 1.45],
+            vertical_alignment="bottom",
+        )
+        with t_cols[0]:
+            columns_mode = _eval_select(
+                "COLONNES",
+                [COLUMNS_ALL, COLUMNS_ESSENTIAL],
+                "eval_columns",
+                COLUMNS_ALL,
+            )
+        with t_cols[2]:
+            density = _eval_select(
+                "DENSITÉ",
+                [DENSITY_COMPACT, DENSITY_COMFORT],
+                "eval_density",
+                DENSITY_COMPACT,
+            )
+        with t_cols[4]:
+            search = st.text_input(
+                "RECHERCHE",
+                key="eval_f_search",
+                placeholder="Rechercher mission, scénario, outil…",
+                label_visibility="collapsed",
+            )
+        filtered = filter_evaluation_rows(
+            rows,
+            mission=f_mission,
+            name=f_name,
+            tool=f_tool,
+            score=f_score,
+            tool_status=f_status,
+            search=search,
+        )
+        active_filters = sum(1 for active in [
+            f_mission != MISSION_ALL,
+            bool(str(f_name or "").strip()),
+            f_tool != TOOL_ALL,
+            f_score != SCORE_ALL,
+            f_status != STATUS_ALL,
+            bool(str(search or "").strip()),
+        ] if active)
+        with t_cols[1]:
+            st.markdown(
+                f'<div class="eval-toolbar-meta">FILTRES · {active_filters} actif(s) · '
+                f'{len(filtered)}/{len(rows)} ligne(s)</div>',
+                unsafe_allow_html=True,
+            )
+        with t_cols[3]:
+            st.download_button(
+                "EXPORTER CSV",
+                data=build_evaluation_csv(filtered).encode("utf-8-sig"),
+                file_name="agenttrace_evaluations.csv",
+                mime="text/csv",
+                key="eval_export",
+                width="stretch",
+            )
+
+    st.markdown(
+        build_evaluations_table_html(
+            filtered,
+            columns_mode=columns_mode,
+            density=density,
+            total_rows=len(rows),
+        ),
+        unsafe_allow_html=True,
+    )
+
+
 def render_fleet_topology(
     panorama_data,
     forensic,
+    forensic_view,
     agents,
     architecture,
     graph_state,
     current_cursor,
     total_events,
+    timeline=None,
+    mission_entry=None,
+    trace_graph=None,
 ):
     node_count = architecture.number_of_nodes()
     edge_count = architecture.number_of_edges()
@@ -2292,6 +2853,24 @@ def render_fleet_topology(
             "Aucun événement persisté pour cette mission : tous les composants et "
             "connexions restent gris (inactifs), aucune progression n'est inventée."
         )
+
+    if trace_graph is None:
+        trace_graph = build_agent_trace_graph(
+            panorama_data,
+            forensic_view=forensic_view,
+            agents=agents,
+            timeline=timeline,
+            mission=mission_entry,
+        )
+    st.markdown(
+        '<div class="section-title">AGENT TRACE STORE · QUI A AGI, QUAND, ET CE QUI A ÉTÉ ÉMIS</div>',
+        unsafe_allow_html=True,
+    )
+    components.html(
+        build_trace_graph_html(trace_graph),
+        height=620,
+        scrolling=False,
+    )
 
     st.markdown(render_networkx_state(graph_state, current_cursor, total_events), unsafe_allow_html=True)
 
@@ -3689,6 +4268,47 @@ approvals_data, approvals_error = api_get("/monitoring/approvals")
 mission_ids = mission_ids_from(missions_data)
 
 
+def apply_query_params():
+    try:
+        params = st.query_params
+    except Exception:
+        return
+    try:
+        mission = params.get("mission")
+        view = params.get("view")
+    except Exception:
+        return
+    if isinstance(mission, list):
+        mission = mission[0] if mission else None
+    if isinstance(view, list):
+        view = view[0] if view else None
+    mission = str(mission or "")
+    view = str(view or "").lower()
+    if mission:
+        if mission in mission_ids:
+            st.session_state["mission_selector"] = mission
+            view_tabs = {
+                "overview": TAB_OVERVIEW,
+                "evaluations": TAB_EVALS,
+                "topology": TAB_TOPOLOGY,
+                "graph": TAB_TOPOLOGY,
+                "agents": TAB_AGENTS,
+                "replay": TAB_REPLAY,
+                "forensics": TAB_FORENSICS,
+            }
+            if view in view_tabs:
+                st.session_state["soc_tabs"] = view_tabs[view]
+            st.session_state["query_pinned_mission"] = mission
+    try:
+        if mission or view:
+            st.query_params.clear()
+    except Exception:
+        pass
+
+
+apply_query_params()
+
+
 # ============================================================
 # HEADER
 # ============================================================
@@ -3702,7 +4322,7 @@ st.markdown(
       </div>
       <div style="text-align:right">
         <span class="status status-green">READ-ONLY CONSOLE</span>
-        <div class="subtle" style="margin-top:7px">M1 — M6 / SUPERVISION · TOPOLOGIE · REPLAY · FORENSICS</div>
+        <div class="subtle" style="margin-top:7px">M1 — M6 / SUPERVISION · ÉVALUATIONS · TOPOLOGIE · REPLAY · FORENSICS</div>
       </div>
     </div>
     """,
@@ -3721,9 +4341,10 @@ selected_mission = None
 if mission_ids:
     known_missions = set(st.session_state.get("known_missions", []))
     current_selection = st.session_state.get("mission_selector")
-    if (
-        current_selection not in mission_ids
-        or any(mid not in known_missions for mid in mission_ids)
+    pinned_mission = st.session_state.pop("query_pinned_mission", None)
+    has_new_missions = any(mid not in known_missions for mid in mission_ids)
+    if pinned_mission not in mission_ids and (
+        current_selection not in mission_ids or has_new_missions
     ):
         st.session_state["mission_selector"] = mission_ids[0]
     st.session_state["known_missions"] = mission_ids
@@ -3741,7 +4362,7 @@ st.sidebar.markdown("**DATA SOURCES**")
 st.sidebar.caption(f"Auto-refresh : {REFRESH_SECONDS:g}s")
 st.sidebar.caption("Monitoring API · forensic correlation")
 st.sidebar.caption("OpenTelemetry · CloudTrail")
-st.sidebar.caption("Espaces : OVERVIEW · FLEET TOPOLOGY · AGENT INSPECTOR · TRACE REPLAY · INCIDENTS / FORENSICS")
+st.sidebar.caption("Espaces : OVERVIEW · ÉVALUATIONS · FLEET TOPOLOGY · AGENT INSPECTOR · TRACE REPLAY · INCIDENTS / FORENSICS")
 
 for label, ok in [
     ("API CONFIGURATION", bool(MONITORING_TOKEN)),
@@ -3893,6 +4514,13 @@ forensic_view = forensic_sections(
     panorama_data,
     selected_mission,
 )
+trace_graph = build_agent_trace_graph(
+    panorama_data,
+    forensic_view=forensic_view,
+    agents=agents,
+    timeline=timeline,
+    mission=mission_entry,
+)
 
 # ---------------- Replay cursor synchronization ----------------
 previous_mission = st.session_state.get("trace_mission")
@@ -3963,20 +4591,27 @@ with tabs[0]:
     )
 
 with tabs[1]:
+    render_evaluations(missions_data)
+
+with tabs[2]:
     render_fleet_topology(
         panorama_data,
         forensic,
+        forensic_view,
         agents,
         architecture,
         graph_state,
         current_cursor,
         total_events,
+        timeline=timeline,
+        mission_entry=mission_entry,
+        trace_graph=trace_graph,
     )
 
-with tabs[2]:
+with tabs[3]:
     render_agent_inspector(agents, forensic_view)
 
-with tabs[3]:
+with tabs[4]:
     render_trace_replay(
         timeline,
         total_events,
@@ -3986,7 +4621,7 @@ with tabs[3]:
         agents,
     )
 
-with tabs[4]:
+with tabs[5]:
     render_incidents_forensics(
         panorama_data,
         forensic_raw,

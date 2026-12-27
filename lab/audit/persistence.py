@@ -311,7 +311,20 @@ def list_persisted_missions() -> list[dict] | None:
                 WHERE c.mission_id = s.mission_id
                 ORDER BY c.timestamp DESC NULLS LAST, c.event_id DESC
                 LIMIT 1
-            ) AS last_access
+            ) AS last_access,
+            (
+                SELECT jsonb_agg(
+                    jsonb_build_object(
+                        'tool', d.payload->>'tool',
+                        'outcome', d.payload->>'outcome',
+                        'rule_id', d.payload->>'rule_id'
+                    )
+                    ORDER BY d.timestamp ASC NULLS LAST, d.event_id ASC
+                )
+                FROM decision_log d
+                WHERE d.mission_id = s.mission_id
+                  AND NULLIF(btrim(d.payload->>'tool'), '') IS NOT NULL
+            ) AS tool_events
         FROM mission_stats s
         ORDER BY s.latest_activity DESC NULLS LAST, s.mission_id ASC
     """
@@ -333,6 +346,7 @@ def list_persisted_missions() -> list[dict] | None:
                 "scenario_id": row[8] or row[9],
                 "last_outcome": row[10],
                 "last_access": row[11],
+                "tool_events": list(row[12] or []),
             }
             for row in rows
         ]
