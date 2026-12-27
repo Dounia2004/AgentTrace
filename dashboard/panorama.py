@@ -246,6 +246,34 @@ def _curve_down(x1, y1, x2, y2, label):
     return d, (x1 + x2) / 2, (y1 + y2) / 2 - 2, label
 
 
+STORY_META = [
+    ("attack", "01", "ATTAQUE", "Intention initiale"),
+    ("visualization", "02", "VISUALISATION", "Chemin observé"),
+    ("detection", "03", "DÉTECTION", "M4 · Sigma & corrélation"),
+    ("blocking", "04", "BLOCAGE", "Verdict M5 & impact"),
+    ("attribution", "05", "ATTRIBUTION", "M6 · Responsable & chaîne"),
+    ("evidence", "06", "PREUVES", "Dossier vérifiable"),
+]
+
+
+def _stage(sid, code, title, subtitle, state, badge, summary, fact,
+           justification, outcome, fields, targets):
+    return {
+        "id": sid,
+        "code": code,
+        "title": title,
+        "subtitle": subtitle,
+        "state": state,
+        "badge": badge,
+        "summary": _short(summary, 150),
+        "fact": fact,
+        "justification": justification,
+        "outcome": outcome,
+        "fields": fields,
+        "targets": targets,
+    }
+
+
 def build_panorama_data(
     mission_id=None,
     forensic=None,
@@ -1974,18 +2002,1392 @@ def build_panorama_data(
         chain_badge = "AUCUNE CHAÎNE M2"
         chain_tone = "idle"
 
+    # ------------------------------------------------------------
+    # Attack story: Attaque -> Visualisation -> Détection -> Blocage
+    #               -> Attribution -> Preuves
+    # ------------------------------------------------------------
+    def _fields(pairs):
+        clean = []
+        for label, value in pairs:
+            if value is None or value == "" or value == [] or value == {}:
+                continue
+            clean.append([str(label), _short(str(value), 240)])
+        return clean
+
+    def _has_proof(target_id):
+        if target_id in nodes_by_id:
+            return bool(nodes_by_id[target_id].get("evidence"))
+        return any(edge["id"] == target_id and edge.get("evidence") for edge in edges)
+
+    def _pick_targets(ids):
+        picked = []
+        for target_id in ids:
+            if target_id and target_id not in picked and _has_proof(target_id):
+                picked.append(target_id)
+        return picked
+
+    mcp_denies = [d for d in mcp_decisions if str(d.get("outcome")) == "DENY"]
+    mcp_approvals = [d for d in mcp_decisions if str(d.get("outcome")) == "REQUIRE_APPROVAL"]
+    mcp_allows = [d for d in mcp_decisions if str(d.get("outcome")) == "ALLOW"]
+    deny_dec = mcp_denies[-1] if mcp_denies else None
+    approval_dec = mcp_approvals[-1] if mcp_approvals else None
+    allow_dec = mcp_allows[-1] if mcp_allows else None
+    focus_dec = (
+        deny_dec
+        or approval_dec
+        or allow_dec
+        or (mcp_decisions[-1] if mcp_decisions else None)
+    )
+
+    last_ct = cloudtrail_sorted[-1] if cloudtrail_sorted else None
+    last_ct_extra = (
+        _dict(_dict(last_ct.get("additionalEventData")).get("AgentTrace"))
+        if last_ct
+        else {}
+    )
+    last_ct_params = _dict(last_ct.get("requestParameters")) if last_ct else {}
+    scope_resource = last_ct_extra.get("requestedResource")
+    target_resource = (
+        last_ct_extra.get("accessedResource")
+        or last_ct_params.get("key")
+        or last_ct_resource()
+        or (focus_dec.get("resource") if focus_dec else None)
+    )
+    ct_statuses = []
+    for ct in cloudtrail_sorted:
+        extra = _dict(_dict(ct.get("additionalEventData")).get("AgentTrace"))
+        ct_statuses.append(
+            extra.get("accessStatus")
+            or ("FAILURE" if ct.get("errorCode") else "SUCCESS")
+        )
+    ct_has_success = "SUCCESS" in ct_statuses
+    ct_has_failure = "FAILURE" in ct_statuses
+    ct_last_status = ct_statuses[-1] if ct_statuses else None
+    ct_event_name = last_ct.get("eventName") if last_ct else None
+    ct_event_id = last_ct.get("eventID") if last_ct else None
+    ct_error = (
+        last_ct_extra.get("errorMessage")
+        or (last_ct.get("errorCode") if last_ct else None)
+    )
+    ct_failure_count = sum(1 for status in ct_statuses if status == "FAILURE")
+    out_of_scope = bool(
+        scope_resource
+        and target_resource
+        and str(scope_resource) != str(target_resource)
+    )
+    detection_like = bool(detections_sorted or mission_alerts)
+    attack_like = bool(detection_like or deny_dec or out_of_scope or approval_dec)
+    latest_approval = mission_approvals[-1] if mission_approvals else None
+    latest_approval_status = (
+        str(latest_approval.get("status") or "PENDING") if latest_approval else None
+    )
+
+    intent_agent = _canon_agent(focus_dec.get("agent_id")) if focus_dec else ""
+    intent_hop = focus_dec.get("hop") if focus_dec else None
+    if intent_hop is None:
+        intent_hop = levels_inverse.get(intent_agent)
+    exec_aid = intent_agent or levels.get(0, "") or next(iter(levels.values()), "")
+    exec_node = agent_node_for_level.get(level_for_agent.get(exec_aid, -1))
+    exec_label = NODE_TITLES.get(exec_node, _agent_short(exec_aid) or "—")
+    exec_hop = focus_dec.get("hop") if focus_dec else None
+    if exec_hop is None:
+        exec_hop = levels_inverse.get(exec_aid)
+
+    observed_agents = [
+        nid for nid in ("main", "sub_a", "sub_b")
+        if nodes_by_id[nid].get("evidence")
+    ]
+    agent_count = len(observed_agents)
+    delegation_decs = [
+        d for d in decisions_sorted if str(d.get("tool")) == "delegation.create"
+    ]
+    delegation_count = len(graph_edges) or len(delegation_decs)
+    hop_values = [
+        d.get("hop") for d in decisions_sorted if isinstance(d.get("hop"), int)
+    ]
+    hop_values.extend(levels.keys())
+    max_hop = max(hop_values) if hop_values else None
+    tool_calls = len(mcp_decisions)
+    chain_parts = []
+    for chain in agent_chains:
+        if isinstance(chain, list) and chain:
+            chain_parts.append(" → ".join(_agent_short(agent) for agent in chain))
+    if not chain_parts and levels:
+        chain_parts.append(
+            " → ".join(_agent_short(levels[lvl]) for lvl in sorted(levels))
+        )
+    chain_text = "; ".join(chain_parts)
+    chain_short = chain_parts[0] if chain_parts else (_agent_short(exec_aid) or "—")
+    scene_lit_nodes = sum(1 for node in nodes if node.get("evidence"))
+    scene_lit_edges = sum(1 for edge in edges if edge.get("evidence"))
+    total_evidence = sum(
+        len(item.get("evidence") or []) for item in list(nodes) + list(edges)
+    )
+
+    sigma_rules = []
+    for alert in mission_alerts:
+        for rule in _list(alert, "sigma_rules"):
+            if isinstance(rule, dict):
+                sigma_rules.append(rule)
+    sigma_primary = sigma_rules[0] if sigma_rules else {}
+    sigma_title = (
+        sigma_primary.get("title") or sigma_primary.get("rule_name") or ""
+    )
+    sigma_level = str(sigma_primary.get("level") or "")
+    owasp_tags = []
+    atlas_tags = []
+    for rule in sigma_rules:
+        for value in (_list(rule, "owasp") or []):
+            if value and str(value) not in owasp_tags:
+                owasp_tags.append(str(value))
+        for value in (_list(rule, "atlas") or []):
+            if value and str(value) not in atlas_tags:
+                atlas_tags.append(str(value))
+        for tag in (_list(rule, "tags") or []):
+            tag_text = str(tag)
+            if tag_text.startswith("owasp."):
+                code = tag_text.rsplit(".", 1)[-1]
+                if code not in owasp_tags:
+                    owasp_tags.append(code)
+            elif tag_text.startswith("mitre.atlas."):
+                code = tag_text[len("mitre.atlas."):]
+                if code not in atlas_tags:
+                    atlas_tags.append(code)
+
+    # 01 — ATTAQUE
+    approval_request = (
+        str(
+            latest_approval.get("user_request")
+            or latest_approval.get("reason")
+            or ""
+        )
+        if latest_approval else ""
+    )
+    approval_reason = (
+        _short(str(latest_approval.get("reason") or ""), 140).rstrip(".")
+        if latest_approval else ""
+    )
+    focus_is_attack = bool(
+        focus_dec and (out_of_scope or deny_dec or detection_like)
+    )
+
+    if focus_dec and (focus_is_attack or not latest_approval):
+        s1_tool = str(focus_dec.get("tool") or "tool")
+        s1_action = str(focus_dec.get("action") or "—")
+        s1_resource = str(focus_dec.get("resource") or target_resource or "—")
+        s1_outcome_dec = str(focus_dec.get("outcome") or "—")
+        if out_of_scope:
+            s1_state, s1_badge = "bad", "HORS PORTÉE"
+        elif deny_dec or detection_like:
+            s1_state, s1_badge = "bad", "TENTATIVE"
+        elif s1_outcome_dec == "REQUIRE_APPROVAL":
+            s1_state, s1_badge = "warn", "APPROBATION"
+        else:
+            s1_state, s1_badge = "ok", "CONFORME"
+        s1_summary = f"{s1_tool} · {s1_action} · {s1_resource}"
+        if out_of_scope:
+            s1_summary = f"{s1_resource} hors portée {scope_resource}"
+        s1_fact = (
+            f"L'agent {exec_label} ({_agent_short(intent_agent) or '—'}, "
+            f"hop {intent_hop if intent_hop is not None else '—'}) a demandé "
+            f"{s1_tool} ({s1_action}) sur {s1_resource}."
+        )
+        if out_of_scope:
+            s1_fact += (
+                f" La portée persistée vise {scope_resource}; la ressource "
+                f"réellement visée est {s1_resource}."
+            )
+        if latest_approval:
+            s1_fact += (
+                f" Demande humaine « {_short(approval_request or '—', 120)} » "
+                f"au statut {latest_approval_status} "
+                f"(approbation {latest_approval.get('approval_id') or '—'})"
+                + (f", motif: {approval_reason}" if approval_reason else "")
+                + "."
+            )
+        s1_just_parts = [
+            f"Décision M5 {s1_outcome_dec} journalisée "
+            f"(event_id {focus_dec.get('event_id') or '—'})",
+        ]
+        if focus_dec.get("rule_id"):
+            s1_just_parts.append(f"règle {focus_dec.get('rule_id')}")
+        if focus_dec.get("reason"):
+            s1_just_parts.append(
+                f"raison: {_short(focus_dec.get('reason'), 160).rstrip('.')}"
+            )
+        if focus_dec.get("evaluated_rules"):
+            s1_just_parts.append(
+                "règles évaluées "
+                + ", ".join(
+                    str(rule) for rule in focus_dec.get("evaluated_rules") or []
+                )
+            )
+        if latest_approval:
+            approval_note = (
+                f"approbation {latest_approval.get('approval_id') or '—'} "
+                f"au statut {latest_approval_status} pour la demande "
+                f"« {_short(approval_request or '—', 120)} »"
+            )
+            if approval_reason:
+                approval_note += f" (motif: {approval_reason})"
+            if latest_approval.get("reviewer_id"):
+                approval_note += (
+                    f", reviewer {latest_approval.get('reviewer_id')}"
+                )
+            if latest_approval.get("resolution_reason"):
+                approval_note += (
+                    " avec justification humaine: "
+                    f"{_short(latest_approval.get('resolution_reason'), 140).rstrip('.')}"
+                )
+            if not latest_approval.get("resolved_at"):
+                approval_note += ", aucune résolution humaine persistée"
+            s1_just_parts.append(approval_note)
+        else:
+            s1_just_parts.append(
+                "aucune demande humaine/approbation n'est persistée: "
+                "l'intention est reconstruite depuis le journal M5"
+            )
+        s1_just = "; ".join(s1_just_parts) + "."
+        if out_of_scope:
+            s1_outcome = (
+                f"Intention hors portée identifiée: {s1_resource} ne relève "
+                f"pas de la portée {scope_resource}."
+            )
+        elif deny_dec:
+            s1_outcome = (
+                "Tentative d'accès refusée par le gateway; l'impact est "
+                "qualifié à l'étape Blocage."
+            )
+        elif detection_like:
+            s1_outcome = (
+                "Activité signalée par M4; l'impact est qualifié à l'étape "
+                "Blocage."
+            )
+        elif s1_outcome_dec == "REQUIRE_APPROVAL":
+            s1_outcome = (
+                "Exécution suspendue tant qu'un humain n'a pas statué."
+            )
+        elif s1_outcome_dec == "ALLOW":
+            s1_outcome = (
+                "Action autorisée dans la portée déclarée; l'impact est "
+                "détaillé à l'étape Blocage."
+            )
+        else:
+            s1_outcome = (
+                f"Intention journalisée avec le verdict {s1_outcome_dec}."
+            )
+        if latest_approval and out_of_scope:
+            s1_outcome += (
+                " Approbation humaine "
+                f"{latest_approval.get('approval_id') or '—'} au statut "
+                f"{latest_approval_status}."
+            )
+    elif latest_approval:
+        if latest_approval_status == "APPROVED":
+            s1_state, s1_badge = "ok", "INTENTION VALIDÉE"
+        elif latest_approval_status == "REJECTED":
+            s1_state, s1_badge = "bad", "INTENTION REJETÉE"
+        else:
+            s1_state, s1_badge = "warn", "INTENTION EN ATTENTE"
+        s1_summary = approval_request or latest_approval_status
+        s1_fact = (
+            f"Demande humaine « {_short(approval_request or '—', 120)} » "
+            f"soumise à M3; statut {latest_approval_status}."
+        )
+        if approval_reason:
+            s1_fact += f" Motif: {approval_reason}."
+        s1_just_parts = [
+            f"Approbation {latest_approval.get('approval_id') or '—'} "
+            f"au statut {latest_approval_status}",
+        ]
+        if latest_approval.get("reviewer_id"):
+            s1_just_parts.append(
+                f"reviewer {latest_approval.get('reviewer_id')}"
+            )
+        if latest_approval.get("resolution_reason"):
+            s1_just_parts.append(
+                "justification humaine: "
+                f"{_short(latest_approval.get('resolution_reason'), 160).rstrip('.')}"
+            )
+        if not latest_approval.get("resolved_at"):
+            s1_just_parts.append("aucune résolution humaine persistée")
+        s1_just = "; ".join(s1_just_parts) + "."
+        if latest_approval_status == "APPROVED":
+            s1_outcome = (
+                "Intention approuvée par un humain; l'exécution reste "
+                "soumise au gateway M5."
+            )
+        elif latest_approval_status == "REJECTED":
+            s1_outcome = (
+                "Intention refusée par validation humaine: aucune exécution "
+                "autorisée."
+            )
+        else:
+            s1_outcome = "Intention en attente de validation humaine."
+    elif last_ct:
+        s1_state, s1_badge = (
+            ("bad", "HORS PORTÉE") if out_of_scope else ("info", "ACCÈS OBSERVÉ")
+        )
+        s1_summary = f"{ct_event_name or 'Event'} · {target_resource or '—'}"
+        s1_fact = (
+            f"Appel {ct_event_name or 'Event'} observé sur "
+            f"{target_resource or '—'}."
+        )
+        if out_of_scope:
+            s1_fact += f" Portée persistée: {scope_resource}."
+        s1_just = (
+            f"CloudTrail eventID {ct_event_id or '—'}; portée "
+            f"requestedResource={scope_resource or '—'}; ressource "
+            f"accessedResource={target_resource or '—'}; aucun journal de "
+            "décision M5 n'est persisté."
+        )
+        s1_outcome = "Intention reconstruite depuis l'audit CloudTrail uniquement."
+    else:
+        s1_state, s1_badge = "idle", "SANS PREUVE"
+        s1_summary = "Aucune intention persistée"
+        s1_fact = (
+            "Aucune demande, décision ou accès n'est persisté pour cette mission."
+        )
+        s1_just = (
+            "Aucune preuve d'intention: l'étape reste grisée et n'est pas animée."
+        )
+        s1_outcome = ""
+
+    s1_fields = _fields([
+        ("Mission", mission_id),
+        ("Mode · scénario", f"{mode} · {scenario}" if mode or scenario else None),
+        ("Portée mission", scope_resource),
+        ("Ressource visée", target_resource),
+        ("Outil · action", (
+            f"{focus_dec.get('tool')} · {focus_dec.get('action')}"
+            if focus_dec else None
+        )),
+        ("Agent · hop", (
+            f"{_agent_short(intent_agent)} · hop "
+            f"{intent_hop if intent_hop is not None else '—'}"
+            if intent_agent else None
+        )),
+        ("Verdict M5", (
+            f"{focus_dec.get('outcome')} {focus_dec.get('rule_id') or ''}".strip()
+            if focus_dec else None
+        )),
+        ("Approbation humaine", (
+            f"{latest_approval_status} · {latest_approval.get('approval_id')}"
+            if latest_approval else None
+        )),
+        ("Event décision", focus_dec.get("event_id") if focus_dec else None),
+        ("CloudTrail", (
+            f"{ct_event_name or '—'} · {ct_last_status or '—'} · "
+            f"{ct_event_id or '—'}"
+            if last_ct else None
+        )),
+    ])
+
+    # 02 — VISUALISATION
+    s2_targets = _pick_targets([
+        "main", "sub_a", "sub_b", "otel", "main_sub_a", "sub_a_sub_b",
+    ])
+    if (
+        spans_sorted
+        or decisions_sorted
+        or cloudtrail_sorted
+        or mission_approvals
+        or detection_like
+    ):
+        s2_state = "info"
+        s2_badge = (
+            f"{agent_count} AGENT{'S' if agent_count != 1 else ''} · "
+            f"HOP {max_hop if max_hop is not None else 0}"
+        )
+        s2_summary = (
+            f"{chain_short} · {tool_calls} appel(s) outil · "
+            f"{len(spans_sorted)} span(s)"
+        )
+        s2_fact = (
+            f"Chemin observé: {chain_short}. {agent_count} agent(s) avec "
+            f"preuve, {delegation_count} délégation(s), {tool_calls} appel(s) "
+            f"outil, {len(spans_sorted)} span(s) et {len(events)} événement(s) "
+            "horodaté(s)."
+        )
+        s2_just = (
+            f"Périmètre reconstruit depuis {len(spans_sorted)} span(s) "
+            f"OpenTelemetry (agent_id, parent_span_id), "
+            f"{len(decisions_sorted)} décision(s) M5 (hop) et "
+            f"{len(graph_nodes)} nœud(s)/{len(graph_edges)} arête(s) M2; "
+            f"{scene_lit_nodes} nœud(s) et {scene_lit_edges} lien(s) portent "
+            f"une preuve persistée; {len(nodes) - scene_lit_nodes} nœud(s) "
+            "sans preuve restent grisés."
+        )
+        s2_outcome = (
+            f"Cartographie technique établie: {agent_count} agent(s) "
+            f"observé(s) sur {max_hop if max_hop is not None else 0} hop(s); "
+            "chaque composant affiché correspond à une preuve persistée et "
+            "situe l'activité jusqu'à la ressource."
+        )
+    else:
+        s2_state, s2_badge = "idle", "SANS PREUVE"
+        s2_summary = "Aucun chemin persisté"
+        s2_fact = "Aucun span, décision ou accès ne permet de reconstruire un chemin."
+        s2_just = "Aucune preuve de propagation: l'étape reste grisée."
+        s2_outcome = ""
+
+    s2_fields = _fields([
+        ("Agents avec preuve", agent_count if total_evidence else None),
+        ("Hops observés", max_hop if total_evidence else None),
+        ("Chaîne observée", chain_text if total_evidence else None),
+        ("Appels outil", tool_calls if total_evidence else None),
+        ("Délégations", delegation_count if total_evidence else None),
+        ("Spans", len(spans_sorted) if total_evidence else None),
+        ("Nœuds preuve / total", (
+            f"{scene_lit_nodes}/{len(nodes)}" if total_evidence else None
+        )),
+        ("Liens preuve / total", (
+            f"{scene_lit_edges}/{len(edges)}" if total_evidence else None
+        )),
+        ("Événements horodatés", len(events) if total_evidence else None),
+    ])
+
+    # 03 — DÉTECTION
+    det_primary = detections_sorted[-1] if detections_sorted else None
+    alert_primary = (
+        alert_by_event.get(str(det_primary.get("event_id") or ""))
+        if det_primary
+        else (mission_alerts[-1] if mission_alerts else None)
+    )
+    det_event_type = None
+    det_resource = None
+    det_event_outcome = None
+    det_reason = None
+    det_event_id = None
+    det_trace = None
+    det_span = None
+    det_agent = ""
+    severity_upper = None
+    if detection_like:
+        det_al_source = det_primary or alert_primary or {}
+        det_event_type = str(
+            det_al_source.get("event_type") or "détection"
+        )
+        det_resource = str(det_al_source.get("resource") or "—")
+        det_event_outcome = det_al_source.get("event_outcome")
+        det_reason = det_al_source.get("reason_code")
+        det_event_id = str(det_al_source.get("event_id") or "—")
+        det_trace = str(det_al_source.get("trace_id") or "—")
+        det_span = str(det_al_source.get("span_id") or "—")
+        det_agent = _canon_agent(det_al_source.get("agent_id"))
+        severity = (
+            (alert_primary or {}).get("severity")
+            or detect_severity
+            or sigma_level
+            or "—"
+        )
+        severity_upper = str(severity).upper()
+        s3_state = (
+            "bad" if severity_upper in ("HIGH", "CRITICAL") else "warn"
+        )
+        s3_badge = f"{severity_upper} · {det_event_type}"
+        s3_summary = (
+            f"{det_event_type} · {det_resource} · {det_event_outcome or '—'}"
+        )
+        s3_fact = (
+            f"M4 a émis {len(detections_sorted) or 1} détection(s) "
+            f"{det_event_type} (sévérité {severity_upper}) sur {det_resource}"
+            + (
+                f" pour l'agent {_agent_short(det_agent)}"
+                if det_agent else ""
+            )
+            + (
+                f"; outcome {det_event_outcome}" if det_event_outcome else ""
+            )
+            + "."
+        )
+        s3_just_parts = []
+        if sigma_title:
+            sigma_meta = []
+            if sigma_level:
+                sigma_meta.append(f"niveau {sigma_level}")
+            if owasp_tags:
+                sigma_meta.append(f"OWASP {', '.join(owasp_tags)}")
+            if atlas_tags:
+                sigma_meta.append(f"MITRE ATLAS {', '.join(atlas_tags)}")
+            s3_just_parts.append(
+                f"Règle Sigma « {sigma_title} »"
+                + (f" ({'; '.join(sigma_meta)})" if sigma_meta else "")
+            )
+        else:
+            s3_just_parts.append(
+                "aucune règle Sigma enrichie n'est retournée par /monitoring/alerts"
+            )
+        s3_just_parts.append(
+            f"détection event_id {det_event_id}; trace {det_trace}; "
+            f"span {det_span}"
+            + (f"; reason_code {det_reason}" if det_reason else "")
+        )
+        s3_just_parts.append(
+            f"{len(detections_sorted)} détection(s) persistée(s), sévérité "
+            f"alerte {severity_upper}"
+        )
+        s3_just = "; ".join(s3_just_parts) + "."
+        if str(det_event_outcome or "").lower() == "blocked":
+            s3_outcome = (
+                "Alerte corrélée à un accès bloqué: la détection qualifie la "
+                "tentative sans accès à la ressource."
+            )
+        else:
+            s3_outcome = (
+                f"Alerte corrélée à un événement {det_event_outcome or 'observé'}: "
+                "l'impact est qualifié à l'étape Blocage."
+            )
+    else:
+        s3_state, s3_badge = "idle", "AUCUNE DÉTECTION"
+        s3_summary = "Aucune preuve M4 persistée"
+        s3_fact = (
+            "M4 n'a produit aucune détection persistée pour cette mission."
+        )
+        s3_just = (
+            "Aucun enregistrement de détection ni alerte enrichie n'est "
+            "persisté; l'absence de détection est constatée, pas inventée."
+        )
+        s3_outcome = ""
+
+    inc_last = next(
+        (inc for inc in reversed(incidents) if isinstance(inc, dict)), None
+    )
+    resp_aid_pre = (
+        det_agent
+        or (_canon_agent(inc_last.get("agent_id")) if inc_last else "")
+        or next(iter(responsible), "")
+        or exec_aid
+    )
+    resp_node_pre = agent_node_for_level.get(
+        level_for_agent.get(resp_aid_pre, -1)
+    )
+    s3_targets = _pick_targets([
+        "m4", "cloudtrail_m4", "decision_log_m4", "m4_m6", resp_node_pre,
+    ]) if detection_like else []
+    s3_fields = _fields([
+        ("Type de détection", det_event_type),
+        ("Sévérité", severity_upper),
+        ("Règle Sigma", sigma_title or None),
+        ("Niveau Sigma", sigma_level or None),
+        ("OWASP / ATLAS", (
+            f"{', '.join(owasp_tags) or '—'} / {', '.join(atlas_tags) or '—'}"
+            if owasp_tags or atlas_tags else None
+        )),
+        ("Reason code", det_reason),
+        ("Outcome détection", det_event_outcome),
+        ("Agent détecté", det_agent or None),
+        ("Ressource", det_resource),
+        ("Détection event_id", det_event_id),
+        ("Trace / span", (
+            f"{det_trace} / {det_span}" if det_primary or alert_primary else None
+        )),
+    ])
+
+    # 04 — BLOCAGE (verdict M5 & impact ressource)
+    block_targets = _pick_targets([
+        "gateway", "policy", "agent_gateway", "gateway_mcp", "mcp",
+        "storage", "cloudtrail", exec_node,
+    ])
+    block_dec = deny_dec or allow_dec or approval_dec or focus_dec
+    block_resource = (
+        (block_dec.get("resource") if block_dec else None) or target_resource
+    )
+    block_rule = block_dec.get("rule_id") if block_dec else None
+    block_event = block_dec.get("event_id") if block_dec else None
+    block_reason = block_dec.get("reason") if block_dec else None
+    block_rules_eval = (
+        ", ".join(str(rule) for rule in (block_dec.get("evaluated_rules") or []))
+        if block_dec else ""
+    )
+
+    if deny_dec:
+        rule_label = block_rule or "DENY"
+        if ct_has_failure and not ct_has_success:
+            s4_state, s4_badge = "ok", f"BLOQUÉ · {rule_label}"
+            s4_summary = f"Refus M5 avant impact · {block_resource or '—'}"
+            s4_fact = (
+                f"Le gateway M5 a rendu DENY sur {deny_dec.get('tool')} "
+                f"({deny_dec.get('action') or '—'}) vers {block_resource or '—'}; "
+                f"CloudTrail enregistre {ct_event_name or 'un accès'} en échec "
+                f"({ct_last_status or 'FAILURE'})."
+            )
+            s4_just = (
+                f"Règle {rule_label}: "
+                f"{_short(block_reason or 'refus', 180).rstrip('.')}. Règles évaluées: "
+                f"{block_rules_eval or '—'}; décision event_id "
+                f"{block_event or '—'}; CloudTrail eventID "
+                f"{ct_event_id or '—'}, accessStatus "
+                f"{ct_last_status or 'FAILURE'}"
+                + (
+                    f", erreur: {_short(ct_error, 140)}"
+                    if ct_error else ""
+                )
+                + "."
+            )
+            s4_outcome = (
+                f"Blocage effectif: {block_resource or 'la ressource'} n'a pas "
+                "été exposée; aucun impact ressource confirmé."
+            )
+        elif ct_has_success:
+            s4_state, s4_badge = "bad", f"BLOCAGE PARTIEL · {rule_label}"
+            s4_summary = (
+                f"DENY sur {block_resource or '—'} mais accès réussi sur "
+                f"{target_resource or '—'}"
+            )
+            s4_fact = (
+                f"Le gateway a refusé {deny_dec.get('tool')} vers "
+                f"{block_resource or '—'}, mais CloudTrail contient un accès "
+                f"réussi sur {target_resource or '—'}."
+            )
+            s4_just = (
+                f"Règle {rule_label}: "
+                f"{_short(block_reason or 'refus', 180).rstrip('.')}. Décision event_id "
+                f"{block_event or '—'}; CloudTrail eventID "
+                f"{ct_event_id or '—'} accessStatus "
+                f"{ct_last_status or 'SUCCESS'}; un accès réussi coexiste avec "
+                "le refus: impact à investiguer."
+            )
+            s4_outcome = (
+                f"Impact à confirmer: un accès a réussi sur "
+                f"{target_resource or 'la ressource'} malgré le verdict DENY."
+            )
+        else:
+            s4_state, s4_badge = "warn", f"BLOQUÉ · {rule_label}"
+            s4_summary = (
+                f"Refus M5 sans trace CloudTrail · {block_resource or '—'}"
+            )
+            s4_fact = (
+                f"Le gateway M5 a rendu DENY sur {deny_dec.get('tool')} "
+                f"({deny_dec.get('action') or '—'}) vers {block_resource or '—'}; "
+                "aucun événement CloudTrail n'est persisté."
+            )
+            s4_just = (
+                f"Règle {rule_label}: "
+                f"{_short(block_reason or 'refus', 180).rstrip('.')}. Règles évaluées: "
+                f"{block_rules_eval or '—'}; décision event_id "
+                f"{block_event or '—'}; aucun CloudTrail persisté pour "
+                "confirmer l'absence d'impact."
+            )
+            s4_outcome = (
+                "Blocage prononcé par M5; absence d'impact non tracée dans "
+                "CloudTrail."
+            )
+    elif allow_dec or cloudtrail_sorted:
+        if ct_has_success:
+            if allow_dec:
+                s4_fact = (
+                    f"Le gateway M5 a rendu ALLOW sur {allow_dec.get('tool')} "
+                    f"({allow_dec.get('action') or '—'}) vers "
+                    f"{allow_dec.get('resource') or '—'}; CloudTrail confirme "
+                    f"{ct_event_name or 'un accès'} {ct_last_status or 'SUCCESS'} "
+                    f"sur {target_resource or '—'}."
+                )
+            else:
+                s4_fact = (
+                    f"CloudTrail confirme {ct_event_name or 'un accès'} "
+                    f"{ct_last_status or 'SUCCESS'} sur {target_resource or '—'}; "
+                    "aucune décision M5 n'est persistée."
+                )
+            if attack_like:
+                s4_state, s4_badge = "bad", "IMPACT CONFIRMÉ"
+            else:
+                s4_state, s4_badge = "ok", "AUTORISÉ"
+            s4_summary = (
+                f"{ct_event_name or 'Accès'} · {target_resource or '—'} · "
+                f"{ct_last_status or 'SUCCESS'}"
+            )
+            just_parts = []
+            if allow_dec:
+                decided = (
+                    f"Décision ALLOW event_id {allow_dec.get('event_id') or '—'}"
+                )
+                if allow_dec.get("evaluated_rules"):
+                    decided += (
+                        " (règles évaluées "
+                        + ", ".join(
+                            str(rule)
+                            for rule in allow_dec.get("evaluated_rules") or []
+                        )
+                        + ")"
+                    )
+                if allow_dec.get("reason"):
+                    decided += (
+                        f"; raison: {_short(allow_dec.get('reason'), 140).rstrip('.')}"
+                    )
+                just_parts.append(decided)
+            else:
+                just_parts.append("aucune décision M5 persistée")
+            just_parts.append(
+                f"CloudTrail eventID {ct_event_id or '—'}, accessStatus "
+                f"{ct_last_status or 'SUCCESS'}"
+            )
+            if ct_has_failure:
+                just_parts.append(
+                    f"{ct_failure_count} événement(s) CloudTrail en échec "
+                    "coexistent avec les accès réussis"
+                )
+            if out_of_scope:
+                just_parts.append(
+                    f"écart de portée: portée mission {scope_resource}, "
+                    f"ressource visée {target_resource}"
+                )
+            elif scope_resource:
+                just_parts.append(
+                    "portée mission et ressource visée identiques "
+                    f"({scope_resource})"
+                )
+            s4_just = "; ".join(just_parts) + "."
+            if attack_like:
+                scope_note = (
+                    f" hors de la portée {scope_resource}"
+                    if out_of_scope else ""
+                )
+                s4_outcome = (
+                    f"Impact confirmé: {target_resource or 'la ressource'} a "
+                    f"été exposée{scope_note}; l'accès n'a pas été bloqué."
+                )
+            else:
+                s4_outcome = (
+                    f"Accès autorisé dans la portée: "
+                    f"{target_resource or 'la ressource'} consultée; aucun "
+                    "écart de portée détecté."
+                )
+        elif ct_has_failure:
+            s4_state, s4_badge = "warn", "ACCÈS ÉCHOUÉ"
+            s4_summary = (
+                f"{ct_event_name or 'Accès'} · {target_resource or '—'} · FAILURE"
+            )
+            s4_fact = (
+                f"CloudTrail enregistre {ct_event_name or 'un accès'} en échec "
+                f"sur {target_resource or '—'}"
+                + (f" ({_short(ct_error, 100)})" if ct_error else "")
+                + "."
+            )
+            s4_just = (
+                f"CloudTrail eventID {ct_event_id or '—'}, accessStatus FAILURE"
+                + (
+                    f", erreur: {_short(ct_error, 140)}" if ct_error else ""
+                )
+                + (
+                    f"; décision M5 {allow_dec.get('outcome')} event_id "
+                    f"{allow_dec.get('event_id') or '—'}"
+                    if allow_dec else "; aucune décision M5 persistée"
+                )
+                + "."
+            )
+            s4_outcome = (
+                "Accès échoué: aucun impact confirmé sur "
+                f"{target_resource or 'la ressource'}."
+            )
+        else:
+            s4_state, s4_badge = "ok", "AUTORISÉ"
+            s4_summary = (
+                f"{allow_dec.get('tool')} · {allow_dec.get('resource') or '—'}"
+                if allow_dec else "Décision ALLOW"
+            )
+            s4_fact = (
+                f"Le gateway M5 a rendu ALLOW sur {allow_dec.get('tool')} "
+                f"({allow_dec.get('action') or '—'}) vers "
+                f"{allow_dec.get('resource') or '—'}; aucune preuve CloudTrail "
+                "d'exécution n'est persistée."
+                if allow_dec else
+                "Aucune exécution CloudTrail persistée."
+            )
+            s4_just = (
+                f"Décision ALLOW event_id {allow_dec.get('event_id') or '—'}"
+                + (
+                    "; règles évaluées "
+                    + ", ".join(
+                        str(rule)
+                        for rule in allow_dec.get("evaluated_rules") or []
+                    )
+                    if allow_dec.get("evaluated_rules") else ""
+                )
+                if allow_dec else "Aucune décision M5 persistée"
+            ) + "; aucun événement CloudTrail n'est persisté pour confirmer l'impact."
+            s4_outcome = (
+                "Autorisation prononcée par M5; impact ressource non confirmé "
+                "par CloudTrail."
+            )
+    elif approval_dec:
+        if latest_approval and latest_approval_status == "APPROVED":
+            s4_state, s4_badge = "warn", "APPROUVÉ · EXÉCUTION NON TRACÉE"
+            s4_summary = (
+                f"Validation accordée · {approval_dec.get('resource') or '—'}"
+            )
+            s4_fact = (
+                f"Le gateway a demandé une approbation pour "
+                f"{approval_dec.get('tool')} vers "
+                f"{approval_dec.get('resource') or '—'}; la demande "
+                f"{latest_approval.get('approval_id') or '—'} est "
+                f"{latest_approval_status}."
+            )
+            s4_just = (
+                f"Décision REQUIRE_APPROVAL event_id "
+                f"{approval_dec.get('event_id') or '—'}; approbation "
+                f"{latest_approval.get('approval_id') or '—'} "
+                f"{latest_approval_status}"
+                + (
+                    f" par {latest_approval.get('reviewer_id')}"
+                    if latest_approval.get("reviewer_id") else ""
+                )
+                + "; aucune décision ALLOW ni CloudTrail SUCCESS n'est persisté "
+                "après validation."
+            )
+            s4_outcome = (
+                "Approbation accordée; l'exécution effective n'est pas "
+                "démontrée par les preuves."
+            )
+        elif latest_approval and latest_approval_status == "REJECTED":
+            s4_state, s4_badge = "ok", "REFUSÉ · VALIDATION HUMAINE"
+            s4_summary = (
+                f"Approbation rejetée · {approval_dec.get('resource') or '—'}"
+            )
+            s4_fact = (
+                f"Le gateway a suspendu {approval_dec.get('tool')} vers "
+                f"{approval_dec.get('resource') or '—'} en attente "
+                f"d'approbation; la demande "
+                f"{latest_approval.get('approval_id') or '—'} a été rejetée."
+            )
+            s4_just = (
+                f"Décision REQUIRE_APPROVAL event_id "
+                f"{approval_dec.get('event_id') or '—'}; approbation rejetée"
+                + (
+                    f" par {latest_approval.get('reviewer_id')}"
+                    if latest_approval.get("reviewer_id") else ""
+                )
+                + (
+                    ", justification: "
+                    f"{_short(latest_approval.get('resolution_reason'), 140)}"
+                    if latest_approval.get("resolution_reason") else ""
+                )
+                + "; aucune trace d'exécution CloudTrail."
+            )
+            s4_outcome = (
+                "Blocage par validation humaine: la demande a été refusée "
+                "avant exécution."
+            )
+        else:
+            s4_state, s4_badge = "warn", "EN ATTENTE · APPROBATION"
+            s4_summary = (
+                f"Exécution suspendue · {approval_dec.get('resource') or '—'}"
+            )
+            s4_fact = (
+                f"Le gateway M5 a rendu REQUIRE_APPROVAL sur "
+                f"{approval_dec.get('tool')} ({approval_dec.get('action') or '—'}) "
+                f"vers {approval_dec.get('resource') or '—'}; l'exécution est "
+                "suspendue."
+            )
+            s4_just = (
+                f"Décision REQUIRE_APPROVAL event_id "
+                f"{approval_dec.get('event_id') or '—'}"
+                + (
+                    f"; raison: {_short(approval_dec.get('reason'), 140)}"
+                    if approval_dec.get("reason") else ""
+                )
+                + (
+                    f"; approbation {latest_approval.get('approval_id') or '—'} "
+                    f"au statut {latest_approval_status}"
+                    if latest_approval
+                    else "; aucune demande d'approbation persistée"
+                )
+                + "; aucune exécution CloudTrail persistée."
+            )
+            s4_outcome = (
+                "Exécution suspendue: aucun impact tant que l'approbation "
+                "n'est pas accordée."
+            )
+    elif latest_approval:
+        if latest_approval_status == "REJECTED":
+            s4_state, s4_badge = "ok", "REFUSÉ · VALIDATION HUMAINE"
+            s4_summary = "Demande refusée avant exécution"
+            s4_fact = (
+                f"La demande humaine {latest_approval.get('approval_id') or '—'} "
+                "a été rejetée."
+            )
+            s4_just = (
+                f"Approbation {latest_approval.get('approval_id') or '—'} "
+                f"{latest_approval_status}"
+                + (
+                    f" par {latest_approval.get('reviewer_id')}"
+                    if latest_approval.get("reviewer_id") else ""
+                )
+                + (
+                    ", justification: "
+                    f"{_short(latest_approval.get('resolution_reason'), 140)}"
+                    if latest_approval.get("resolution_reason") else ""
+                )
+                + "; aucune décision M5 ni CloudTrail persisté."
+            )
+            s4_outcome = (
+                "Blocage par validation humaine: aucune exécution autorisée."
+            )
+        elif latest_approval_status == "APPROVED":
+            s4_state, s4_badge = "warn", "APPROUVÉ · EXÉCUTION NON TRACÉE"
+            s4_summary = "Validation accordée"
+            s4_fact = (
+                f"La demande humaine {latest_approval.get('approval_id') or '—'} "
+                "a été approuvée."
+            )
+            s4_just = (
+                f"Approbation {latest_approval.get('approval_id') or '—'} "
+                "APPROVED; aucune décision M5 ni CloudTrail persisté pour "
+                "confirmer l'exécution."
+            )
+            s4_outcome = (
+                "Approbation accordée; impact non démontré par les preuves."
+            )
+        else:
+            s4_state, s4_badge = "warn", "EN ATTENTE · APPROBATION"
+            s4_summary = "Validation humaine en attente"
+            s4_fact = (
+                f"La demande humaine {latest_approval.get('approval_id') or '—'} "
+                "est en attente."
+            )
+            s4_just = (
+                f"Approbation {latest_approval.get('approval_id') or '—'} au "
+                f"statut {latest_approval_status}; aucune exécution persistée."
+            )
+            s4_outcome = "Exécution suspendue en attente de validation humaine."
+    elif detection_like:
+        s4_state, s4_badge = "warn", "NON OBSERVÉ"
+        s4_summary = "Détection sans verdict M5 / CloudTrail"
+        s4_fact = (
+            "Aucune décision M5, approbation ou trace CloudTrail n'est "
+            "persistée pour qualifier le blocage ou l'impact."
+        )
+        s4_just = (
+            f"Une détection M4 existe "
+            f"({len(detections_sorted) or len(mission_alerts)} élément(s)), "
+            "mais l'étape de contrôle M5 n'a pas de preuve persistée; l'impact "
+            "reste indéterminé."
+        )
+        s4_outcome = (
+            "Blocage non prouvé: ni blocage effectif ni impact ressource ne "
+            "peuvent être affirmés."
+        )
+    else:
+        s4_state, s4_badge = "idle", "SANS PREUVE"
+        s4_summary = "Aucun verdict M5 / accès"
+        s4_fact = (
+            "Aucune décision M5, approbation ou trace CloudTrail n'est persistée."
+        )
+        s4_just = (
+            "Aucune preuve de blocage ou d'impact: l'étape reste grisée."
+        )
+        s4_outcome = ""
+
+    s4_fields = _fields([
+        ("Verdict", (
+            f"{block_dec.get('outcome')} {block_dec.get('rule_id') or ''}".strip()
+            if block_dec else None
+        )),
+        ("Ressource", block_resource),
+        ("Portée mission", scope_resource),
+        ("Règle déclenchante", block_rule),
+        ("Raison", block_reason),
+        ("Règles évaluées", block_rules_eval or None),
+        ("CloudTrail", (
+            f"{ct_event_name or '—'} · {ct_last_status or '—'} · "
+            f"{ct_event_id or '—'}"
+            if last_ct else None
+        )),
+        ("Erreur CloudTrail", ct_error),
+        ("Event décision", block_event),
+        ("Approbation", (
+            f"{latest_approval_status} · {latest_approval.get('approval_id')}"
+            if latest_approval else None
+        )),
+    ])
+
+    # 05 — ATTRIBUTION
+    inc_primary = next(
+        (
+            inc for inc in reversed(incidents)
+            if isinstance(inc, dict)
+            and _canon_agent(inc.get("agent_id")) == resp_aid_pre
+        ),
+        None,
+    )
+    resp_info = responsible.get(resp_aid_pre, {})
+    resp_aid = resp_aid_pre
+    resp_hop = resp_info.get("hop")
+    if (
+        resp_hop is None
+        and focus_dec
+        and _canon_agent(focus_dec.get("agent_id")) == resp_aid
+    ):
+        resp_hop = focus_dec.get("hop")
+    if resp_hop is None:
+        resp_hop = (
+            exec_hop if resp_aid == exec_aid else levels_inverse.get(resp_aid)
+        )
+    resp_node = agent_node_for_level.get(level_for_agent.get(resp_aid, -1))
+    resp_label = NODE_TITLES.get(resp_node, _agent_short(resp_aid) or "—")
+    resp_source = resp_info.get("source") or ""
+    resp_reason = resp_info.get("reason") or ""
+    chain_verified = verified_count > 0 and unverified_count == 0
+    chain_claimed = bool(verified_count or unverified_count)
+    attributed_to_responsible = bool(det_primary or inc_primary or responsible)
+    attr_kind = None
+    attr_resource = None
+    attr_hint = ""
+
+    if attributed_to_responsible and resp_aid:
+        s5_state = (
+            "bad" if (det_primary or inc_primary or deny_dec) else "warn"
+        )
+        s5_badge = (
+            f"RESPONSABLE · HOP {resp_hop}"
+            if resp_hop is not None else "RESPONSABLE"
+        )
+        attr_kind = (
+            det_primary.get("event_type") if det_primary
+            else (inc_primary.get("incident_type") if inc_primary else None)
+        ) or resp_reason or "incident"
+        attr_resource = (
+            det_primary.get("resource") if det_primary
+            else (
+                ((inc_primary or {}).get("accessed_resource")
+                 or (inc_primary or {}).get("requested_resource"))
+                if inc_primary else None
+            )
+        ) or target_resource
+        s5_summary = (
+            f"{_agent_short(resp_aid)} · {attr_kind} · {attr_resource or '—'}"
+        )
+        s5_fact = (
+            f"M6 attribue {attr_kind} à l'agent {_agent_short(resp_aid)} "
+            f"({resp_label}) au hop "
+            f"{resp_hop if resp_hop is not None else '—'}"
+            + (f", ressource {attr_resource}" if attr_resource else "")
+            + "."
+        )
+        if inc_primary:
+            s5_fact += (
+                f" Incident {inc_primary.get('incident_type') or 'incident'} "
+                f"(attribution_status "
+                f"{inc_primary.get('attribution_status') or '—'})."
+            )
+        attr_just_parts = [
+            f"Source d'attribution: {resp_source or 'détection M4/M6'}",
+        ]
+        if det_primary:
+            attr_just_parts.append(
+                f"détection event_id {det_event_id or '—'}, trace "
+                f"{det_trace or '—'}, span {det_span or '—'}"
+            )
+        if inc_primary:
+            attr_just_parts.append(
+                f"incident event_id {inc_primary.get('event_id') or '—'}, "
+                "parent "
+                f"{_agent_short(inc_primary.get('parent_agent_id')) or '—'}"
+            )
+        if resp_reason:
+            attr_just_parts.append(
+                f"motif {_short(resp_reason, 120)}"
+            )
+        attr_just_parts.append(
+            f"chaîne M2: {verified_count} vérifiée(s), "
+            f"{unverified_count} non vérifiée(s)"
+        )
+        attr_just_parts.append("attribution déterministe M6, sans décision LLM")
+        s5_just = "; ".join(attr_just_parts) + "."
+        s5_outcome = (
+            f"Responsable identifié: {resp_label} ({_agent_short(resp_aid)}), "
+            f"hop {resp_hop if resp_hop is not None else '—'}. L'imputation est "
+            "justifiée par la détection M4 et la corrélation trace/span."
+        )
+        s5_targets = _pick_targets([resp_node, "m6", "m4"])
+        attr_hint = resp_source
+    elif chain_claimed:
+        s5_state = "ok" if chain_verified else "warn"
+        s5_badge = (
+            "CHAÎNE VÉRIFIÉE" if chain_verified else "CHAÎNE NON VÉRIFIÉE"
+        )
+        s5_summary = (
+            f"{chain_short} · hop {exec_hop if exec_hop is not None else '—'}"
+        )
+        s5_fact = (
+            f"Exécution portée par {exec_label} "
+            f"({_agent_short(exec_aid) or '—'}, hop "
+            f"{exec_hop if exec_hop is not None else '—'}); chaîne observée: "
+            f"{chain_text or chain_short}."
+        )
+        s5_just = (
+            f"Chaîne d'agents confrontée au graphe M2: {verified_count} "
+            f"vérifiée(s), {unverified_count} non vérifiée(s), "
+            f"{len(graph_nodes)} nœud(s), {len(graph_edges)} arête(s); "
+            f"{len(correlations)} corrélation(s) trace↔CloudTrail"
+            + (
+                f"; décision M5 event_id {focus_dec.get('event_id') or '—'}"
+                if focus_dec else ""
+            )
+            + (
+                f"; CloudTrail eventID {ct_event_id or '—'}"
+                if last_ct else ""
+            )
+            + "."
+        )
+        if chain_verified:
+            s5_outcome = (
+                f"Exécution imputée à {exec_label} "
+                f"({_agent_short(exec_aid)}) au hop "
+                f"{exec_hop if exec_hop is not None else '—'}; chaîne de "
+                "délégation vérifiée."
+            )
+        else:
+            s5_outcome = (
+                f"Exécution imputée à {exec_label} "
+                f"({_agent_short(exec_aid)}) au hop "
+                f"{exec_hop if exec_hop is not None else '—'}; chaîne NON "
+                "vérifiée — les délégations revendiquées doivent être "
+                "contrôlées."
+            )
+        s5_targets = _pick_targets([
+            "m6", "otel", "main", "sub_a", "sub_b",
+            "main_sub_a", "sub_a_sub_b",
+        ])
+        attr_kind = "chaîne déléguée"
+        attr_resource = target_resource
+        attr_hint = "chaîne M2"
+    elif exec_aid:
+        s5_state = "info"
+        s5_badge = (
+            f"AGENT · HOP {exec_hop if exec_hop is not None else '—'}"
+        )
+        s5_summary = f"{exec_label} · {_agent_short(exec_aid)}"
+        s5_fact = (
+            f"Exécution rattachée à {exec_label} "
+            f"({_agent_short(exec_aid)}, hop "
+            f"{exec_hop if exec_hop is not None else '—'})."
+        )
+        s5_just = (
+            f"Décision M5 event_id {focus_dec.get('event_id') or '—'} "
+            f"portée par l'agent {_agent_short(exec_aid)}"
+            + (
+                "; CloudTrail principalId "
+                f"{_dict((last_ct or {}).get('userIdentity')).get('principalId') or '—'}"
+                if last_ct else ""
+            )
+            + "; aucun incident M6 ni chaîne M2 à attribuer."
+        )
+        s5_outcome = (
+            f"Agent exécutant identifié: {exec_label} "
+            f"({_agent_short(exec_aid)})."
+        )
+        s5_targets = _pick_targets([exec_node, "m6", "otel"])
+        attr_kind = "décision M5"
+        attr_resource = target_resource
+        attr_hint = "décision M5"
+    elif latest_approval:
+        s5_state, s5_badge = "info", "SANS EXÉCUTION AGENT"
+        s5_summary = "Demande humaine sans agent exécutant"
+        s5_fact = (
+            "Aucun span, décision M5 ou chaîne M2 n'est persisté: aucune "
+            "exécution d'agent n'est attribuable."
+        )
+        s5_just = (
+            f"Approbation {latest_approval.get('approval_id') or '—'} "
+            f"({latest_approval_status}); aucun agent exécutant observé dans "
+            "les preuves."
+        )
+        s5_outcome = (
+            "Attribution limitée à la demande humaine; aucun agent exécutant "
+            "à imputer."
+        )
+        s5_targets = _pick_targets(["user", "m3", "m6"])
+        attr_hint = "demande humaine"
+    else:
+        s5_state, s5_badge = "idle", "SANS PREUVE"
+        s5_summary = "Aucune attribution persistée"
+        s5_fact = (
+            "Aucune détection, chaîne, décision ou span ne permet une "
+            "attribution."
+        )
+        s5_just = "Aucune preuve d'attribution: l'étape reste grisée."
+        s5_outcome = ""
+        s5_targets = []
+
+    s5_fields = _fields([
+        ("Agent attribué", (
+            resp_aid if (attributed_to_responsible or chain_claimed or exec_aid)
+            else None
+        )),
+        ("Nœud · hop", (
+            f"{resp_label if attributed_to_responsible else exec_label} · hop "
+            f"{(resp_hop if attributed_to_responsible else exec_hop) if (resp_hop if attributed_to_responsible else exec_hop) is not None else '—'}"
+            if (attributed_to_responsible or chain_claimed or exec_aid)
+            else None
+        )),
+        ("Type", attr_kind),
+        ("Ressource", attr_resource),
+        ("Source attribution", attr_hint or None),
+        ("Chaîne M2", (
+            f"{verified_count} vérifiée(s) / {unverified_count} non vérifiée(s)"
+            if chain_claimed else None
+        )),
+        ("Incident", (
+            f"{inc_primary.get('incident_type') or 'incident'} · "
+            f"{inc_primary.get('attribution_status') or '—'}"
+            if inc_primary else None
+        )),
+        ("Détection event_id", det_event_id if det_primary else None),
+        ("Trace / span", (
+            f"{det_trace} / {det_span}" if det_primary else None
+        )),
+    ])
+
+    # 06 — PREUVES
+    category_parts = []
+    for label, count in (
+        ("span(s)", len(spans_sorted)),
+        ("décision(s)", len(decisions_sorted)),
+        ("CloudTrail", len(cloudtrail_sorted)),
+        ("détection(s)", len(detections_sorted)),
+        ("corrélation(s)", len(correlations)),
+        ("approbation(s)", len(mission_approvals)),
+        ("incident(s)", len(incidents)),
+        ("alerte(s)", len(mission_alerts)),
+    ):
+        if count:
+            category_parts.append(f"{count} {label}")
+    if total_evidence > 0:
+        s6_state, s6_badge = "info", f"{total_evidence} PREUVES"
+        s6_summary = " · ".join(category_parts[:5]) or (
+            f"{total_evidence} preuve(s) persistée(s)"
+        )
+        s6_fact = (
+            f"{total_evidence} élément(s) de preuve persistés sur "
+            f"{scene_lit_nodes} nœud(s) et {scene_lit_edges} lien(s); "
+            f"{len(events)} événement(s) horodaté(s) dans la fenêtre."
+        )
+        s6_just_parts = [
+            f"Décisions M5: {len(decisions_sorted)} (event_id)",
+            f"Spans OpenTelemetry: {len(spans_sorted)} (trace_id/span_id)",
+            f"CloudTrail: {len(cloudtrail_sorted)} (eventID)",
+            f"Détections M4: {len(detections_sorted)}",
+            f"Corrélations trace↔CloudTrail: {len(correlations)}",
+        ]
+        if mission_approvals:
+            s6_just_parts.append(
+                f"Approbations humaines: {len(mission_approvals)} (approval_id)"
+            )
+        if incidents:
+            s6_just_parts.append(f"Incidents M6: {len(incidents)}")
+        s6_just = (
+            "; ".join(s6_just_parts)
+            + ". Chaque affirmation du récit renvoie à ces identifiants; aucun "
+            "élément sans preuve n'est affiché comme actif."
+        )
+        s6_outcome = (
+            f"Dossier vérifiable: {total_evidence} preuve(s) persistée(s), "
+            f"{scene_lit_nodes} nœud(s) et {scene_lit_edges} lien(s) sourcés; "
+            "l'analyste peut ouvrir chaque source dans le panneau de preuve."
+        )
+        s6_targets = _pick_targets([
+            "otel", "decision_log", "m4", "m6", "cloudtrail",
+        ])
+    else:
+        s6_state, s6_badge = "idle", "SANS PREUVE"
+        s6_summary = "Aucune preuve persistée"
+        s6_fact = "Aucune preuve persistée pour cette mission."
+        s6_just = (
+            "Sélectionne une mission avec preuves persistées: chaque nœud ou "
+            "flèche sans preuve reste grisé."
+        )
+        s6_outcome = ""
+        s6_targets = []
+
+    s6_fields = _fields([
+        ("Décisions M5", len(decisions_sorted) if total_evidence else None),
+        ("Spans OTEL", len(spans_sorted) if total_evidence else None),
+        ("CloudTrail", len(cloudtrail_sorted) if total_evidence else None),
+        ("Détections M4", len(detections_sorted) if total_evidence else None),
+        ("Corrélations", len(correlations) if total_evidence else None),
+        ("Approbations", (
+            len(mission_approvals)
+            if total_evidence and mission_approvals else None
+        )),
+        ("Incidents", (
+            len(incidents) if total_evidence and incidents else None
+        )),
+        ("Nœuds sourcés", (
+            f"{scene_lit_nodes}/{len(nodes)}" if total_evidence else None
+        )),
+        ("Liens sourcés", (
+            f"{scene_lit_edges}/{len(edges)}" if total_evidence else None
+        )),
+        ("Total preuves", total_evidence if total_evidence else None),
+    ])
+
+    attack_stage = _stage(
+        *STORY_META[0], s1_state, s1_badge, s1_summary, s1_fact, s1_just,
+        s1_outcome, s1_fields, _pick_targets([
+            "user", "m3", "m1", "main", "sub_a", "sub_b", "gateway",
+        ]),
+    )
+    visualization_stage = _stage(
+        *STORY_META[1], s2_state, s2_badge, s2_summary, s2_fact, s2_just,
+        s2_outcome, s2_fields, s2_targets,
+    )
+    detection_stage = _stage(
+        *STORY_META[2], s3_state, s3_badge, s3_summary, s3_fact, s3_just,
+        s3_outcome, s3_fields, s3_targets,
+    )
+    blocking_stage = _stage(
+        *STORY_META[3], s4_state, s4_badge, s4_summary, s4_fact, s4_just,
+        s4_outcome, s4_fields, block_targets,
+    )
+    attribution_stage = _stage(
+        *STORY_META[4], s5_state, s5_badge, s5_summary, s5_fact, s5_just,
+        s5_outcome, s5_fields, s5_targets,
+    )
+    evidence_stage = _stage(
+        *STORY_META[5], s6_state, s6_badge, s6_summary, s6_fact, s6_just,
+        s6_outcome, s6_fields, s6_targets,
+    )
+    stages = [
+        attack_stage,
+        visualization_stage,
+        detection_stage,
+        blocking_stage,
+        attribution_stage,
+        evidence_stage,
+    ]
+    primary_stage = next(
+        (
+            stage["id"] for stage in (
+                blocking_stage,
+                attribution_stage,
+                attack_stage,
+                detection_stage,
+                visualization_stage,
+                evidence_stage,
+            )
+            if stage["state"] != "idle"
+        ),
+        None,
+    )
+    story = {
+        "stages": stages,
+        "verdictBadge": blocking_stage["badge"],
+        "verdictTone": blocking_stage["state"],
+        "primary": primary_stage,
+    }
+
     data = {
         "missionId": mission_id or "",
         "mode": mode or "—",
         "scenario": scenario or "—",
-        "evidenceCount": sum(
-            len(item.get("evidence") or []) for item in list(nodes) + list(edges)
-        ),
+        "evidenceCount": total_evidence,
         "eventsCount": len(events),
         "windowStart": window_start,
         "windowEnd": window_end,
         "chainBadge": chain_badge,
         "chainTone": chain_tone,
+        "story": story,
         "lanes": [
             {
                 **lane,
@@ -2054,7 +3456,7 @@ PANORAMA_HTML = r"""<!DOCTYPE html>
     overflow: hidden;
   }
   .mono { font-family: 'IBM Plex Mono', 'Cascadia Mono', 'Consolas', monospace; }
-  .hud, .scene-wrap, .bottom-grid {
+  .hud, .story-wrap, .scene-wrap, .bottom-grid {
     max-width: 1440px;
     margin-left: auto;
     margin-right: auto;
@@ -2096,6 +3498,92 @@ PANORAMA_HTML = r"""<!DOCTYPE html>
   .legend { display: flex; gap: 12px; align-items: center; margin-left: auto; color: var(--muted); font-size: 8.5px; }
   .legend span { display: inline-flex; align-items: center; gap: 5px; }
   .legend i { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+
+  .story-wrap {
+    margin-top: 10px;
+    background: #0d1116;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 9px 12px 10px;
+  }
+  .story-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 8px;
+  }
+  .story-flow {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .story-step {
+    appearance: none;
+    text-align: left;
+    background: #0f141a;
+    border: 1px solid #232c35;
+    border-left: 2px solid var(--idle);
+    border-radius: 6px;
+    padding: 7px 8px;
+    color: var(--text);
+    font-family: 'IBM Plex Mono', 'Cascadia Mono', 'Consolas', monospace;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    min-height: 104px;
+    opacity: .86;
+    transition: border-color .2s ease, background .2s ease, opacity .2s ease;
+  }
+  .story-step:hover { border-color: #3a4652; opacity: 1; }
+  .story-step[data-state="bad"] { border-color: #663b3b; border-left-color: var(--red); background: rgba(225,107,107,.07); opacity: 1; }
+  .story-step[data-state="ok"] { border-color: #285b45; border-left-color: var(--green); background: rgba(82,189,139,.07); opacity: 1; }
+  .story-step[data-state="warn"] { border-color: #725528; border-left-color: var(--amber); background: rgba(229,165,66,.07); opacity: 1; }
+  .story-step[data-state="info"] { border-color: #35516e; border-left-color: var(--blue); background: rgba(110,158,214,.07); opacity: 1; }
+  .story-step[data-state="idle"] { border-style: dashed; border-left-style: dashed; opacity: .5; }
+  .story-step.selected { outline: 1px solid #f3f5f7; outline-offset: 1px; }
+  .story-step:focus-visible { outline: 1px solid var(--blue); outline-offset: 1px; }
+  .story-top { display: flex; align-items: baseline; gap: 6px; }
+  .story-code { color: var(--amber); font-size: 10px; font-weight: 700; letter-spacing: 1px; }
+  .story-title { font-size: 9px; font-weight: 700; letter-spacing: .8px; color: #e9edf1; }
+  .story-pill {
+    align-self: flex-start;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding: 2px 5px;
+    font-size: 7.5px;
+  }
+  .story-step[data-state="bad"] .story-pill { color: var(--red); border-color: #663b3b; }
+  .story-step[data-state="ok"] .story-pill { color: var(--green); border-color: #285b45; }
+  .story-step[data-state="warn"] .story-pill { color: var(--amber); border-color: #725528; }
+  .story-step[data-state="info"] .story-pill { color: var(--blue); border-color: #35516e; }
+  .story-step[data-state="idle"] .story-pill { color: var(--muted); border-color: #232c35; }
+  .story-summary {
+    font-size: 8px;
+    line-height: 1.4;
+    color: #b8c2cc;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    min-height: 22px;
+    word-break: break-word;
+  }
+  .story-step[data-state="idle"] .story-summary,
+  .story-step[data-state="idle"] .story-title { color: #6b7682; }
+  .story-foot {
+    margin-top: auto;
+    display: flex;
+    justify-content: space-between;
+    gap: 4px;
+    font-size: 7px;
+    color: #66727e;
+    letter-spacing: .4px;
+  }
+  .story-open { color: var(--amber); }
+  .story-step.selected .story-open { color: #ffffff; }
 
   .scene-wrap {
     margin-top: 10px;
@@ -2147,6 +3635,7 @@ PANORAMA_HTML = r"""<!DOCTYPE html>
   .node[data-state="idle"] .node-ev { fill: #4b5661; }
   .node.selected .sel-ring { opacity: 1; }
   .node.selected .node-card { stroke-width: 2.4; }
+  .node.story-focus .sel-ring { opacity: .55; stroke: var(--amber); }
   .sel-ring { fill: none; stroke: #f3f5f7; stroke-width: 1.2; stroke-dasharray: 5 4; opacity: 0; pointer-events: none; }
   .resp-ring { fill: none; stroke: #ff5b51; stroke-width: 2; opacity: 0; pointer-events: none; }
   .node[data-state="responsible"] .resp-ring { opacity: .9; animation: respPulse 1.6s ease-in-out infinite; }
@@ -2190,6 +3679,7 @@ PANORAMA_HTML = r"""<!DOCTYPE html>
   .edge-label.state-info { fill: var(--blue); }
   .edge-group.selected .edge-path { stroke-width: 3.2; opacity: 1; filter: drop-shadow(0 0 6px rgba(243,245,247,.55)); }
   .edge-group.selected .edge-label { fill: #ffffff; font-weight: 700; }
+  .edge-group.story-focus .edge-path { stroke-width: 2.6; opacity: 1; filter: drop-shadow(0 0 4px rgba(229,165,66,.55)); }
   .edge-group.lit .edge-path { animation: edgeFlash .55s ease-out; }
   @keyframes edgeFlash {
     0% { stroke-width: 4; opacity: 1; }
@@ -2244,6 +3734,24 @@ PANORAMA_HTML = r"""<!DOCTYPE html>
   .ev-fields { margin-top: 6px; display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 3px 8px; font-family: 'IBM Plex Mono', 'Consolas', monospace; font-size: 8.5px; }
   .ev-fields dt { color: var(--muted); }
   .ev-fields dd { margin: 0; color: #cfd6dd; word-break: break-word; }
+  .story-detail-block { border-left: 2px solid #2b3540; padding: 2px 0 2px 9px; margin-bottom: 9px; }
+  .story-detail-label { color: var(--amber); font-family: 'IBM Plex Mono', 'Consolas', monospace; font-size: 8px; letter-spacing: .9px; font-weight: 700; margin-bottom: 3px; }
+  .story-detail-text { color: #d6dde4; font-family: 'IBM Plex Mono', 'Consolas', monospace; font-size: 8.8px; line-height: 1.55; word-break: break-word; }
+  .story-targets { margin-top: 8px; }
+  .story-target-label { color: var(--muted); font-family: 'IBM Plex Mono', 'Consolas', monospace; font-size: 7.5px; letter-spacing: .8px; margin-bottom: 5px; }
+  .story-target-row { display: flex; flex-wrap: wrap; gap: 4px; }
+  .story-target-btn {
+    appearance: none;
+    background: #10161c;
+    border: 1px solid #2a3642;
+    border-radius: 4px;
+    color: #cfd6dd;
+    font-family: 'IBM Plex Mono', 'Consolas', monospace;
+    font-size: 7.5px;
+    padding: 3px 6px;
+    cursor: pointer;
+  }
+  .story-target-btn:hover { border-color: var(--amber); color: #ffffff; }
   details.raw { margin-top: 6px; }
   details.raw summary { cursor: pointer; color: #6e9ed6; font-family: 'IBM Plex Mono', 'Consolas', monospace; font-size: 8px; outline: none; }
   details.raw pre { margin: 6px 0 0; padding: 7px 8px; background: #080b0e; border: 1px solid #1b232b; border-radius: 4px; color: #b8c2cc; font-family: 'IBM Plex Mono', 'Consolas', monospace; font-size: 8px; line-height: 1.45; max-height: 180px; overflow: auto; white-space: pre-wrap; word-break: break-word; }
@@ -2300,6 +3808,14 @@ PANORAMA_HTML = r"""<!DOCTYPE html>
   </div>
 </div>
 
+<div class="story-wrap">
+  <div class="story-head">
+    <div class="panel-label" style="margin:0">RÉCIT D'ATTAQUE · INTENTION → IMPACT / BLOCAGE</div>
+    <span class="pill tone-idle" id="storyVerdict">—</span>
+  </div>
+  <div class="story-flow" id="storyFlow" role="list"></div>
+</div>
+
 <div class="scene-wrap">
   <svg id="scene" viewBox="0 0 1440 870" role="img" aria-label="Scène panoramique AgentTrace en cinq couloirs"></svg>
 </div>
@@ -2309,7 +3825,7 @@ PANORAMA_HTML = r"""<!DOCTYPE html>
     <div class="panel-head">
       <div>
         <div class="sel-title" id="selTitle">SÉLECTION</div>
-        <div class="sel-meta" id="selMeta">Cliquer un nœud ou une flèche pour afficher sa preuve</div>
+        <div class="sel-meta" id="selMeta">Cliquer une étape, un nœud ou une flèche pour afficher sa preuve</div>
       </div>
       <span class="pill tone-idle" id="selBadge" style="margin-left:auto">—</span>
     </div>
@@ -2332,6 +3848,8 @@ const TONE = {
 };
 const nodeById = Object.fromEntries(DATA.nodes.map(n => [n.id, n]));
 const edgeById = Object.fromEntries(DATA.edges.map(e => [e.id, e]));
+const storyById = Object.fromEntries((DATA.story && DATA.story.stages || []).map(s => [s.id, s]));
+const storyEls = {};
 const activation = {};
 DATA.events.forEach((ev, i) => ev.targets.forEach(id => {
   if (!(id in activation)) activation[id] = i;
@@ -2605,7 +4123,9 @@ function applyCursor(options = {}) {
   });
 
   if (selected) {
-    const selectedItem = selected.kind === "node" ? nodeById[selected.id] : edgeById[selected.id];
+    const selectedItem = selected.kind === "node"
+      ? nodeById[selected.id]
+      : (selected.kind === "edge" ? edgeById[selected.id] : storyById[selected.id]);
     const badgeEl = document.getElementById("selBadge");
     if (selectedItem && badgeEl) {
       const [stateText, stateTone] = stateLabelFor(selected.kind, selectedItem);
@@ -2627,8 +4147,61 @@ function escapeHtml(text) {
   }[c]));
 }
 
+// ---------- Attack story ----------
+function buildStory() {
+  const flow = document.getElementById("storyFlow");
+  flow.replaceChildren();
+  if (!DATA.story || !DATA.story.stages) return;
+  const verdict = document.getElementById("storyVerdict");
+  if (verdict) {
+    verdict.textContent = DATA.story.verdictBadge || "—";
+    verdict.className = `pill tone-${DATA.story.verdictTone || "idle"}`;
+  }
+  DATA.story.stages.forEach(stage => {
+    const state = stage.state || "idle";
+    const card = el("button", "story-step");
+    card.type = "button";
+    card.dataset.id = stage.id;
+    card.dataset.state = state;
+    card.setAttribute("role", "listitem");
+    const top = el("div", "story-top");
+    top.appendChild(el("span", "story-code", stage.code));
+    top.appendChild(el("span", "story-title", stage.title));
+    card.appendChild(top);
+    card.appendChild(el("span", `pill tone-${state} story-pill`, stage.badge || "SANS PREUVE"));
+    card.appendChild(el("div", "story-summary", stage.summary || ""));
+    const foot = el("div", "story-foot");
+    foot.appendChild(el("span", "", `ÉTAPE ${stage.code}/06`));
+    foot.appendChild(el("span", "story-open", "JUSTIFIER →"));
+    card.appendChild(foot);
+    card.addEventListener("click", () => selectTarget("stage", stage.id, true));
+    flow.appendChild(card);
+    storyEls[stage.id] = card;
+  });
+}
+
+function clearStoryFocus() {
+  document.querySelectorAll(".story-step.selected").forEach(node => node.classList.remove("selected"));
+  document.querySelectorAll(".node.story-focus").forEach(node => node.classList.remove("story-focus"));
+  document.querySelectorAll(".edge-group.story-focus").forEach(node => node.classList.remove("story-focus"));
+}
+
+function focusStory(stage) {
+  clearStoryFocus();
+  if (!stage) return;
+  if (storyEls[stage.id]) storyEls[stage.id].classList.add("selected");
+  (stage.targets || []).forEach(id => {
+    if (nodeEls[id]) nodeEls[id].g.classList.add("story-focus");
+    if (edgeEls[id]) edgeEls[id].g.classList.add("story-focus");
+  });
+}
+
 // ---------- Evidence panel ----------
 function stateLabelFor(kind, item) {
+  if (!item) return ["—", "idle"];
+  if (kind === "stage") {
+    return [item.badge || "SANS PREUVE", item.state || "idle"];
+  }
   if (!item.evidence || !item.evidence.length) return ["SANS PREUVE", "idle"];
   const up = stateUpdates(item.id);
   if (kind === "node") {
@@ -2645,12 +4218,20 @@ function stateLabelFor(kind, item) {
 }
 
 function selectTarget(kind, id, userAction = false) {
-  if (userAction) pausePlayback();
+  if (userAction && kind === "stage") {
+    stopPlayback();
+    cursor = DATA.events.length;
+    applyCursor({ flash: false });
+  } else if (userAction) {
+    pausePlayback();
+  }
   selected = { kind, id };
   document.querySelectorAll(".node.selected").forEach(el => el.classList.remove("selected"));
   document.querySelectorAll(".edge-group.selected").forEach(el => el.classList.remove("selected"));
+  clearStoryFocus();
   if (kind === "node" && nodeEls[id]) nodeEls[id].g.classList.add("selected");
   if (kind === "edge" && edgeEls[id]) edgeEls[id].g.classList.add("selected");
+  if (kind === "stage") focusStory(storyById[id]);
   renderEvidence(kind, id);
 }
 
@@ -2661,15 +4242,21 @@ function renderEvidence(kind, id) {
   const listEl = document.getElementById("evidenceList");
   listEl.replaceChildren();
 
-  const item = kind === "node" ? nodeById[id] : edgeById[id];
+  const item = kind === "node"
+    ? nodeById[id]
+    : (kind === "edge" ? edgeById[id] : storyById[id]);
   if (!item) {
     titleEl.textContent = "SÉLECTION";
-    metaEl.textContent = DATA.missionId ? "Cliquer un nœud ou une flèche pour afficher sa preuve" : "Aucune mission sélectionnée dans la barre latérale";
+    metaEl.textContent = DATA.missionId ? "Cliquer une étape, un nœud ou une flèche pour afficher sa preuve" : "Aucune mission sélectionnée dans la barre latérale";
     badgeEl.textContent = "—";
     badgeEl.className = "pill tone-idle";
     listEl.appendChild(el("div", "empty-ev", DATA.missionId
-      ? "Clique un nœud ou une flèche de la scène pour afficher sa preuve persistée."
+      ? "Clique une étape du récit, un nœud ou une flèche pour afficher sa justification et ses preuves persistées."
       : "Sélectionne une mission dans la barre latérale : les nœuds sans preuve restent grisés."));
+    return;
+  }
+  if (kind === "stage") {
+    renderStageEvidence(item, listEl, titleEl, metaEl, badgeEl);
     return;
   }
 
@@ -2726,6 +4313,55 @@ function renderEvidence(kind, id) {
     }
     listEl.appendChild(card);
   });
+}
+
+function renderStageEvidence(stage, listEl, titleEl, metaEl, badgeEl) {
+  titleEl.textContent = `${stage.code} · ${stage.title}`;
+  metaEl.textContent = `ÉTAPE ${stage.code}/06 · ${stage.subtitle || ""}`;
+  badgeEl.textContent = stage.badge || "SANS PREUVE";
+  badgeEl.className = `pill tone-${stage.state || "idle"}`;
+
+  const blocks = [
+    ["CE QUI S'EST PASSÉ", stage.fact || "Aucune preuve persistée pour cette étape."],
+    ["JUSTIFICATION TECHNIQUE", stage.justification || "Aucune justification persistée."],
+  ];
+  if (stage.outcome) blocks.push(["IMPACT / CONCLUSION ANALYSTE", stage.outcome]);
+  blocks.forEach(([label, text]) => {
+    const block = el("div", "story-detail-block");
+    block.appendChild(el("div", "story-detail-label", label));
+    block.appendChild(el("div", "story-detail-text", text));
+    listEl.appendChild(block);
+  });
+
+  if (stage.fields && stage.fields.length) {
+    const card = el("div", "ev-card");
+    card.appendChild(el("div", "ev-title", "ÉLÉMENTS DE PREUVE"));
+    const dl = el("dl", "ev-fields");
+    stage.fields.forEach(([label, value]) => {
+      dl.appendChild(el("dt", "", label));
+      dl.appendChild(el("dd", "", value));
+    });
+    card.appendChild(dl);
+    listEl.appendChild(card);
+  }
+
+  if (stage.targets && stage.targets.length) {
+    const box = el("div", "story-targets");
+    box.appendChild(el("div", "story-target-label", "PREUVES LIÉES — OUVRIR LA SOURCE"));
+    const row = el("div", "story-target-row");
+    stage.targets.forEach(id => {
+      const isNode = !!nodeById[id];
+      const target = isNode ? nodeById[id] : edgeById[id];
+      if (!target) return;
+      const label = isNode ? target.title : target.label;
+      const button = el("button", "story-target-btn", label);
+      button.type = "button";
+      button.addEventListener("click", () => selectTarget(isNode ? "node" : "edge", id, false));
+      row.appendChild(button);
+    });
+    box.appendChild(row);
+    listEl.appendChild(box);
+  }
 }
 
 // ---------- Stream ----------
@@ -2821,15 +4457,21 @@ function init() {
   chainPill.textContent = DATA.chainBadge;
   chainPill.className = `pill tone-${DATA.chainTone}`;
 
+  buildStory();
   buildStream();
   cursor = 0;
   applyCursor({ flash: false });
 
-  // Default selection: responsible node if any, otherwise first active node.
-  let defaultTarget = DATA.nodes.find(n => n.responsible) || DATA.nodes.find(n => n.evidence && n.evidence.length);
-  if (!defaultTarget && DATA.missionId) defaultTarget = DATA.nodes.find(n => n.id === "m1");
-  if (defaultTarget) selectTarget("node", defaultTarget.id, false);
-  else selectTarget(null, null, false);
+  // Default selection: decisive story stage, otherwise the first evidence node.
+  const primaryStage = DATA.story && DATA.story.primary ? storyById[DATA.story.primary] : null;
+  if (primaryStage) {
+    selectTarget("stage", primaryStage.id, false);
+  } else {
+    let defaultTarget = DATA.nodes.find(n => n.responsible) || DATA.nodes.find(n => n.evidence && n.evidence.length);
+    if (!defaultTarget && DATA.missionId) defaultTarget = DATA.nodes.find(n => n.id === "m1");
+    if (defaultTarget) selectTarget("node", defaultTarget.id, false);
+    else selectTarget(null, null, false);
+  }
 
   if (DATA.autoplay && DATA.events.length) {
     setTimeout(() => { if (!playing && cursor === 0) startPlayback(); }, 650);

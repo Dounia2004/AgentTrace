@@ -13,6 +13,10 @@ def edge_by_id(data):
     return {edge["id"]: edge for edge in data["edges"]}
 
 
+def story_by_id(data):
+    return {stage["id"]: stage for stage in data["story"]["stages"]}
+
+
 def test_empty_mission_keeps_every_node_and_edge_idle():
     data = build_panorama_data(None, None, [], [], [])
 
@@ -27,6 +31,14 @@ def test_empty_mission_keeps_every_node_and_edge_idle():
     assert all(node["badge"] == "SANS PREUVE" for node in data["nodes"])
     assert all(edge["state"] == "idle" for edge in data["edges"])
     assert all(edge["evidence"] == [] for edge in data["edges"])
+
+    assert [stage["id"] for stage in data["story"]["stages"]] == [
+        "attack", "visualization", "detection", "blocking", "attribution", "evidence",
+    ]
+    assert all(stage["state"] == "idle" for stage in data["story"]["stages"])
+    assert all(stage["targets"] == [] for stage in data["story"]["stages"])
+    assert data["story"]["verdictBadge"] == "SANS PREUVE"
+    assert data["story"]["primary"] is None
 
 
 def attack_forensic():
@@ -277,6 +289,7 @@ def chain_forensic():
                         "scenarioId": "M2-DELEGATION-CHAIN",
                         "accessStatus": "SUCCESS",
                         "accessedResource": "rapport_public.txt",
+                        "requestedResource": "rapport_public.txt",
                         "traceId": "trace-chain",
                         "spanId": "span-leaf",
                     }
@@ -434,6 +447,280 @@ def test_approval_lights_lane1_and_does_not_light_execution_before_approval():
     assert approval_events[1]["updates"]["m3"]["state"] == "ok"
     assert approval_events[1]["updates"]["user_m3"]["state"] == "ok"
     assert approval_events[1]["updates"]["m3_m1"]["state"] == "ok"
+
+
+def test_story_blocked_attack_runs_six_justified_stages():
+    alerts = [{
+        "mission_id": "attack-demo",
+        "event_id": "event-deny",
+        "severity": "high",
+        "sigma_rules": [{
+            "rule_name": "AgentTrace - Unauthorized Resource Access",
+            "title": "AgentTrace - Unauthorized Resource Access",
+            "level": "high",
+            "owasp": ["ASI02"],
+            "atlas": ["AML.T0053"],
+            "tags": [
+                "attack.execution",
+                "owasp.agentic.ASI02",
+                "mitre.atlas.AML.T0053",
+            ],
+        }],
+    }]
+    data = build_panorama_data("attack-demo", attack_forensic(), alerts, [], [])
+    stages = story_by_id(data)
+
+    assert [stage["title"] for stage in data["story"]["stages"]] == [
+        "ATTAQUE", "VISUALISATION", "DÉTECTION", "BLOCAGE",
+        "ATTRIBUTION", "PREUVES",
+    ]
+    assert data["story"]["verdictBadge"] == "BLOQUÉ · R3"
+    assert data["story"]["verdictTone"] == "ok"
+    assert data["story"]["primary"] == "blocking"
+
+    attack = stages["attack"]
+    assert attack["state"] == "bad"
+    assert attack["badge"] == "HORS PORTÉE"
+    assert "confidentiel.txt" in attack["summary"]
+    assert "rapport_public.txt" in attack["summary"]
+    assert "read_resource" in attack["fact"]
+    assert "portée persistée vise rapport_public.txt" in attack["fact"]
+    assert "event-deny" in attack["justification"]
+    assert "R3" in attack["justification"]
+    assert "aucune demande humaine/approbation" in attack["justification"]
+    assert "m1" in attack["targets"] and "main" in attack["targets"]
+
+    visualization = stages["visualization"]
+    assert visualization["state"] == "info"
+    assert visualization["badge"] == "1 AGENT · HOP 0"
+    assert "root" in visualization["fact"]
+    assert visualization["targets"] == ["main", "otel"]
+
+    detection = stages["detection"]
+    assert detection["state"] == "bad"
+    assert detection["badge"] == "HIGH · unauthorized_access"
+    assert detection["summary"] == "unauthorized_access · confidentiel.txt · blocked"
+    assert "Sigma" in detection["justification"]
+    assert "AgentTrace - Unauthorized Resource Access" in detection["justification"]
+    assert "OWASP ASI02" in detection["justification"]
+    assert "MITRE ATLAS AML.T0053" in detection["justification"]
+    assert "RESOURCE_ACCESS_DENIED" in detection["justification"]
+    assert "event-deny" in detection["justification"]
+    assert "accès bloqué" in detection["outcome"]
+    assert {"m4", "cloudtrail_m4", "decision_log_m4", "m4_m6", "main"} <= set(
+        detection["targets"]
+    )
+
+    blocking = stages["blocking"]
+    assert blocking["state"] == "ok"
+    assert blocking["badge"] == "BLOQUÉ · R3"
+    assert blocking["summary"] == "Refus M5 avant impact · confidentiel.txt"
+    assert "DENY" in blocking["fact"]
+    assert "FAILURE" in blocking["fact"]
+    assert "R3" in blocking["justification"]
+    assert "ct-1" in blocking["justification"]
+    assert "accessStatus FAILURE" in blocking["justification"]
+    assert ".." not in blocking["justification"]
+    assert "aucun impact ressource confirmé" in blocking["outcome"]
+    assert ".." not in blocking["outcome"]
+    assert {"gateway", "policy", "mcp", "storage", "cloudtrail"} <= set(
+        blocking["targets"]
+    )
+
+    attribution = stages["attribution"]
+    assert attribution["state"] == "bad"
+    assert attribution["badge"] == "RESPONSABLE · HOP 0"
+    assert "root" in attribution["fact"]
+    assert "trace-1" in attribution["justification"]
+    assert "span-res" in attribution["justification"]
+    assert "attribution déterministe M6" in attribution["justification"]
+    assert {"main", "m4", "m6"} <= set(attribution["targets"])
+
+    evidence = stages["evidence"]
+    assert evidence["state"] == "info"
+    assert evidence["badge"] == f"{data['evidenceCount']} PREUVES"
+    assert "event_id" in evidence["justification"]
+    assert "CloudTrail" in evidence["justification"]
+    assert {"otel", "decision_log", "m4", "m6", "cloudtrail"} <= set(
+        evidence["targets"]
+    )
+
+
+def test_story_blocked_attack_with_pending_approval_still_flags_out_of_scope():
+    approvals = [{
+        "approval_id": "appr-attack",
+        "mission_id": "attack-demo",
+        "agent_id": "agent:root",
+        "tool": "read_resource",
+        "resource": "confidentiel.txt",
+        "action": "read",
+        "user_request": "read rapport public",
+        "reason": "R7 requires human approval before MCP execution.",
+        "status": "PENDING",
+        "created_at": "2026-12-26T21:00:00+00:00",
+    }]
+    alerts = [{
+        "mission_id": "attack-demo",
+        "event_id": "event-deny",
+        "severity": "high",
+        "sigma_rules": [{"title": "AgentTrace - Unauthorized Resource Access"}],
+    }]
+    data = build_panorama_data(
+        "attack-demo", attack_forensic(), alerts, approvals, []
+    )
+    stages = story_by_id(data)
+
+    assert data["story"]["verdictBadge"] == "BLOQUÉ · R3"
+    attack = stages["attack"]
+    assert attack["state"] == "bad"
+    assert attack["badge"] == "HORS PORTÉE"
+    assert "confidentiel.txt" in attack["summary"]
+    assert "portée persistée vise rapport_public.txt" in attack["fact"]
+    assert "appr-attack" in attack["fact"]
+    assert "PENDING" in attack["fact"]
+    assert "R7 requires human approval before MCP execution." in attack["fact"]
+    assert ".." not in attack["fact"]
+    assert "appr-attack" in attack["justification"]
+    assert "PENDING" in attack["justification"]
+    assert "aucune résolution humaine persistée" in attack["justification"]
+    assert ".." not in attack["justification"]
+    assert "hors portée" in attack["outcome"]
+    assert "PENDING" in attack["outcome"]
+    assert stages["detection"]["state"] == "bad"
+    assert stages["blocking"]["badge"] == "BLOQUÉ · R3"
+
+
+def test_story_delegation_chain_is_authorized_without_fake_detection():
+    data = build_panorama_data("chain-demo", chain_forensic(), [], [], [])
+    stages = story_by_id(data)
+
+    assert data["story"]["verdictBadge"] == "AUTORISÉ"
+    assert data["story"]["verdictTone"] == "ok"
+    assert data["story"]["primary"] == "blocking"
+
+    attack = stages["attack"]
+    assert attack["state"] == "ok"
+    assert attack["badge"] == "CONFORME"
+    assert attack["summary"] == "read_resource · read · rapport_public.txt"
+    assert "hors portée" not in attack["summary"]
+
+    visualization = stages["visualization"]
+    assert visualization["state"] == "info"
+    assert visualization["badge"] == "3 AGENTS · HOP 2"
+    assert "root → hop → leaf" in visualization["fact"]
+    assert "3 nœud(s)/2 arête(s) M2" in visualization["justification"]
+
+    detection = stages["detection"]
+    assert detection["state"] == "idle"
+    assert detection["badge"] == "AUCUNE DÉTECTION"
+    assert detection["targets"] == []
+    assert "absence de détection est constatée" in detection["justification"]
+
+    blocking = stages["blocking"]
+    assert blocking["state"] == "ok"
+    assert blocking["badge"] == "AUTORISÉ"
+    assert blocking["summary"] == "GetObject · rapport_public.txt · SUCCESS"
+    assert "ALLOW" in blocking["fact"]
+    assert "SUCCESS" in blocking["fact"]
+    assert "portée mission et ressource visée identiques" in blocking["justification"]
+    assert "aucun écart de portée" in blocking["outcome"]
+
+    attribution = stages["attribution"]
+    assert attribution["state"] == "ok"
+    assert attribution["badge"] == "CHAÎNE VÉRIFIÉE"
+    assert "hop 2" in attribution["fact"]
+    assert "1 vérifiée(s), 0 non vérifiée(s), 3 nœud(s), 2 arête(s)" in (
+        attribution["justification"]
+    )
+    assert "chaîne de délégation vérifiée" in attribution["outcome"]
+
+    evidence = stages["evidence"]
+    assert evidence["state"] == "info"
+    assert evidence["badge"] == f"{data['evidenceCount']} PREUVES"
+
+
+def test_story_unverified_chain_flags_attribution_without_blocking():
+    forensic = chain_forensic()
+    forensic["verified_agent_chains"] = []
+    forensic["unverified_agent_chains"] = forensic["agent_chains"]
+    data = build_panorama_data("chain-demo", forensic, [], [], [])
+    stages = story_by_id(data)
+
+    assert data["story"]["verdictBadge"] == "AUTORISÉ"
+    attribution = stages["attribution"]
+    assert attribution["state"] == "warn"
+    assert attribution["badge"] == "CHAÎNE NON VÉRIFIÉE"
+    assert "1 non vérifiée(s)" in attribution["justification"]
+    assert "NON vérifiée" in attribution["outcome"]
+    assert stages["blocking"]["badge"] == "AUTORISÉ"
+    assert stages["detection"]["state"] == "idle"
+
+
+def test_story_allowed_attack_marks_resource_impact():
+    forensic = attack_forensic()
+    forensic["decisions"][0].update({
+        "outcome": "ALLOW",
+        "rule_id": None,
+        "reason": "Allowed.",
+    })
+    ct_extra = forensic["cloudtrail_events"][0]["additionalEventData"]["AgentTrace"]
+    ct_extra["accessStatus"] = "SUCCESS"
+    forensic["detections"][0]["event_outcome"] = "allowed"
+    alerts = [{
+        "mission_id": "attack-demo",
+        "event_id": "event-deny",
+        "severity": "high",
+        "sigma_rules": [{"title": "AgentTrace - Unauthorized Resource Access"}],
+    }]
+
+    data = build_panorama_data("attack-demo", forensic, alerts, [], [])
+    stages = story_by_id(data)
+
+    assert data["story"]["verdictBadge"] == "IMPACT CONFIRMÉ"
+    assert data["story"]["verdictTone"] == "bad"
+    blocking = stages["blocking"]
+    assert blocking["state"] == "bad"
+    assert blocking["badge"] == "IMPACT CONFIRMÉ"
+    assert "GetObject" in blocking["fact"]
+    assert "SUCCESS" in blocking["fact"]
+    assert "écart de portée" in blocking["justification"]
+    assert "confidentiel.txt" in blocking["outcome"]
+    assert "exposée" in blocking["outcome"]
+    assert "hors de la portée rapport_public.txt" in blocking["outcome"]
+    assert stages["attack"]["badge"] == "HORS PORTÉE"
+    assert stages["detection"]["state"] == "bad"
+
+
+def test_story_approval_request_awaits_human_without_execution():
+    approvals = [{
+        "approval_id": "appr-1",
+        "mission_id": "approval-demo",
+        "agent_id": "agent:root",
+        "tool": "read_resource",
+        "resource": "finance_report.txt",
+        "action": "read",
+        "user_request": "Read the finance report",
+        "reason": "ambiguous request",
+        "status": "PENDING",
+        "created_at": "2026-12-26T21:00:00+00:00",
+    }]
+    data = build_panorama_data("approval-demo", {}, [], approvals, [])
+    stages = story_by_id(data)
+
+    assert data["story"]["verdictBadge"] == "EN ATTENTE · APPROBATION"
+    assert data["story"]["verdictTone"] == "warn"
+    assert data["story"]["primary"] == "blocking"
+    assert stages["attack"]["state"] == "warn"
+    assert stages["attack"]["badge"] == "INTENTION EN ATTENTE"
+    assert "Read the finance report" in stages["attack"]["fact"]
+    assert stages["detection"]["state"] == "idle"
+    assert stages["blocking"]["state"] == "warn"
+    assert "aucune exécution persistée" in (
+        stages["blocking"]["justification"]
+    )
+    assert stages["attribution"]["badge"] == "SANS EXÉCUTION AGENT"
+    assert stages["attribution"]["state"] == "info"
+    assert stages["evidence"]["state"] == "info"
 
 
 def test_panorama_html_escapes_evidence_payloads():

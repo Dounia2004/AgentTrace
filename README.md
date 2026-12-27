@@ -17,7 +17,7 @@ detects abusive behaviour, and reconstructs verifiable evidence for each mission
 | Execution | MCP tools (`list_resources`, `read_resource`, `write_resource`), simulated S3 resources (`cloud-sim`) and CloudTrail-format audit events (`GetObject` / `PutObject`), human approval workflow | `lab/cloud_sim/`, `lab/agents/graph.py`, `backend/app/modules/approvals/` |
 | M4 - Detection | Five Sigma rules mapped to OWASP/ATLAS (excessive permissions, unauthorized access, delegation escalation, prompt injection, expired permission reuse); mappings exposed by `/monitoring/rules` and alerts | `lab/detection/` |
 | Audit & forensics | OpenTelemetry spans, decision journal, detections and CloudTrail events persisted in PostgreSQL; mission-scoped correlation, agent-chain verification, scope incidents; optional local-LLM incident explanation (advisory only, never decides) | `lab/observability/`, `lab/audit/`, `lab/forensics/` |
-| M6 - Forensic dashboard | Read-only SOC single-page live attack view: auto-refreshing panoramic 5-lane mission scene, attack KPIs, clickable evidence panel and proof chronology; mission registry, approvals, alerts enriched with Sigma rules, delegation topology and incident attribution exposed by the monitoring API | `dashboard/app.py` (Streamlit), `dashboard/panorama.py`, `lab/forensics/dashboard.html` |
+| M6 - Forensic dashboard | Read-only SOC single-page live attack story: auto-refreshing `Attaque → Visualisation → Détection → Blocage → Attribution → Preuves` narrative with per-stage SOC justification, panoramic 5-lane mission scene, attack KPIs, clickable evidence panel and proof chronology; mission registry, approvals, alerts enriched with Sigma rules, delegation topology and incident attribution exposed by the monitoring API | `dashboard/app.py` (Streamlit), `dashboard/panorama.py`, `lab/forensics/dashboard.html` |
 
 Decisions are deterministic: `ALLOW` executes and is audited, `REQUIRE_APPROVAL`
 waits for a human, `DENY` blocks, logs and raises an M4 alert. The LLM never
@@ -64,7 +64,7 @@ Pandas/Plotly, Pytest.
    |---|---|---|
    | `agenttrace-api` | http://127.0.0.1:8000 (docs: `/docs`) | Runs in mode B3 with OPA at `http://opa:8181`, persists evidence to PostgreSQL |
    | `opa` | http://127.0.0.1:8181 | Loads `lab/gateway/policies/agenttrace.rego` |
-   | `agenttrace-dashboard` | http://127.0.0.1:8502 | Streamlit live attack view, auto-refresh every 2s by default, authenticated with `AGENTTRACE_MONITORING_TOKEN` |
+   | `agenttrace-dashboard` | http://127.0.0.1:8502 | Streamlit live attack story, auto-refresh every 2s by default, authenticated with `AGENTTRACE_MONITORING_TOKEN` |
    | `postgres` | internal only | Data volume `pgdata` (decision_log, detection_events, cloudtrail_events, otel_spans) |
 
 The API container runs with `AGENTTRACE_DEMO_MODE=true` to expose the local
@@ -117,13 +117,13 @@ with no incident, and `scope_escalation_blocked` is `true` (a token exchange
 requesting wider scope is rejected). The mission becomes the selected mission
 in the dashboard and its M2 graph is shown in the panorama.
 
-### Live attack view (SOC dashboard)
+### Live attack story (SOC dashboard)
 
 The dashboard is a single page focused on the attack in progress, without
 tabbed phases or replay controls. It keeps the essential elements: header,
 mission selector in the sidebar (newest mission selected automatically when a
-new mission arrives), compact attack KPIs, and one panoramic scene in five
-lanes connected by arrows:
+new mission arrives), compact attack KPIs, a six-step attack story strip, and
+one panoramic scene in five lanes connected by arrows:
 
 1. Intention and identity: user → M3 intent compiler → M1 agent registry / mission token.
 2. Delegation: main agent → sub-agent A → sub-agent B, with the token level on every hop.
@@ -131,13 +131,39 @@ lanes connected by arrows:
 4. Execution: MCP tools → simulated storage → CloudTrail events.
 5. Audit: OpenTelemetry traces, decision journal, M4 detection and M6 attribution.
 
+The story strip tells the complete technical chain
+`Attaque → Visualisation → Détection → Blocage → Attribution → Preuves` and
+shows the final verdict (for example `BLOQUÉ · R3`, `IMPACT CONFIRMÉ`,
+`AUTORISÉ`, `EN ATTENTE · APPROBATION`):
+
+- **Attaque** — initial intent and attempt: persisted human request/approval,
+  the agent's first M5 tool decision, or both when an attack attempt coexists
+  with a pending approval; shows the mission scope (`requestedResource`) versus
+  the targeted resource (`accessedResource`).
+- **Visualisation** — observed path: agents, hops, tool calls, delegations,
+  spans and lit nodes/links, with nodes without evidence kept grey.
+- **Détection** — M4 detection with severity, Sigma rule, OWASP/ATLAS mappings,
+  reason code, trace/span correlation and outcome; stays grey when no
+  detection is persisted (never invented).
+- **Blocage** — M5 verdict and resource impact: effective block (`DENY` +
+  CloudTrail `FAILURE`), allowed/confirmed impact (`ALLOW` + `SUCCESS`),
+  pending approval, or failed/untraced access.
+- **Attribution** — deterministic M6 responsible agent/hop and incident, or
+  delegated execution agent with M2 chain verification status.
+- **Preuves** — persisted evidence counts by category and source identifiers
+  (`event_id`, `trace_id`/`span_id`, CloudTrail `eventID`, `approval_id`).
+
+Each stage is clickable: the left panel shows the technical fact, the SOC
+justification, the impact conclusion, key proof fields and linked source
+buttons that open the corresponding node or arrow evidence on the scene.
+
 The scene is driven only by persisted mission evidence. Nodes and arrows light
 up in the real timestamp order, a node with no evidence stays grey and is never
 animated for decoration, and the responsible agent turns red when its
-attribution is reached. Clicking any node or arrow shows its evidence (raw
-payload, fields and timestamps), and the proof chronology stream lists events
-in timestamp order. Temporal facts such as `PENDING` → `APPROVED` for human
-validation or `ÉVALUATION` → verdict for the gateway reflect the actual
+attribution is reached. Clicking any stage, node or arrow shows its evidence
+(raw payload, fields and timestamps), and the proof chronology stream lists
+events in timestamp order. Temporal facts such as `PENDING` → `APPROVED` for
+human validation or `ÉVALUATION` → verdict for the gateway reflect the actual
 evidence timeline.
 
 The page refreshes automatically: a live fragment polls the monitoring API

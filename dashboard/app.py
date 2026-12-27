@@ -22,7 +22,7 @@ from panorama import build_panorama_html
 # ============================================================
 
 st.set_page_config(
-    page_title="AgentTrace | Live Attack View",
+    page_title="AgentTrace | Live Attack Story",
     page_icon="◈",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -322,11 +322,11 @@ st.markdown(
     <div class="topline">
       <div>
         <div class="brand">AGENT<span>TRACE</span></div>
-        <div class="eyebrow">LIVE ATTACK VIEW / SOC &amp; FORENSICS</div>
+        <div class="eyebrow">LIVE ATTACK STORY / SOC &amp; FORENSICS</div>
       </div>
       <div style="text-align:right">
         <span class="status status-green">READ-ONLY CONSOLE</span>
-        <div class="subtle" style="margin-top:7px">M1 — M6 / SURVEILLANCE EN DIRECT</div>
+        <div class="subtle" style="margin-top:7px">M1 — M6 / RÉCIT D'ATTAQUE JUSTIFIÉ</div>
       </div>
     </div>
     """,
@@ -509,7 +509,7 @@ for col, (label, value, note) in zip(cols, values):
 
 
 # ============================================================
-# PANORAMA — LIVE ATTACK SCENE
+# ATTACK STORY + PANORAMA — LIVE ATTACK SCENE
 # ============================================================
 
 components.html(
@@ -520,6 +520,6 @@ components.html(
         approvals=safe_list(approvals_data, "approvals"),
         rule_catalog=safe_list(rules_data, "rules"),
     ),
-    height=1400,
+    height=1520,
     scrolling=False,
 )
