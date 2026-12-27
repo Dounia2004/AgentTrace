@@ -478,7 +478,7 @@ if REPORT_MISSION:
         """
         <style>
         .block-container {
-            max-width: 700px;
+            max-width: 660px;
             padding: 0.7rem 1rem 1.2rem 1rem;
         }
         </style>

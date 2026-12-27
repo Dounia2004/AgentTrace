@@ -59,16 +59,16 @@ FONT_SANS, FONT_BOLD, FONT_MONO, FONT_MONO_BOLD = _register_fonts()
 
 PAGE_W, PAGE_H = A4
 MARGIN_X = 36
-MARGIN_TOP = 44
-MARGIN_BOTTOM = 40
+MARGIN_TOP = 48
+MARGIN_BOTTOM = 46
 CONTENT_W = PAGE_W - 2 * MARGIN_X
 
-INK = colors.HexColor("#111827")
-INK_SOFT = colors.HexColor("#344054")
-MUTED = colors.HexColor("#667085")
-LINE = colors.HexColor("#d0d7e2")
-HAIRLINE = colors.HexColor("#e4e9f0")
-PANEL = colors.HexColor("#f7f9fb")
+INK = colors.HexColor("#0f172a")
+INK_SOFT = colors.HexColor("#334155")
+MUTED = colors.HexColor("#64748b")
+LINE = colors.HexColor("#cbd5e1")
+HAIRLINE = colors.HexColor("#e2e8f0")
+PANEL = colors.HexColor("#f8fafc")
 AMBER = colors.HexColor("#b45309")
 WHITE = colors.white
 
@@ -889,84 +889,83 @@ def build_audit_report_data(panorama_data, forensic=None, approvals=None):
 def _styles():
     return {
         "eyebrow": ParagraphStyle(
-            "eyebrow", fontName=FONT_MONO_BOLD, fontSize=7.4, leading=10,
-            textColor=colors.HexColor("#f0b04a"),
+            "eyebrow", fontName=FONT_MONO_BOLD, fontSize=8.4, leading=11.5,
+            textColor=colors.HexColor("#f5b64c"),
         ),
         "bannerTitle": ParagraphStyle(
-            "bannerTitle", fontName=FONT_BOLD, fontSize=15, leading=19,
+            "bannerTitle", fontName=FONT_BOLD, fontSize=18.0, leading=22.5,
             textColor=WHITE, spaceBefore=4, spaceAfter=2,
         ),
         "bannerChips": ParagraphStyle(
-            "bannerChips", fontName=FONT_SANS, fontSize=7.4, leading=16,
+            "bannerChips", fontName=FONT_SANS, fontSize=8.0, leading=17.5,
             textColor=WHITE,
         ),
         "bannerMeta": ParagraphStyle(
-            "bannerMeta", fontName=FONT_MONO, fontSize=7, leading=10,
-            textColor=colors.HexColor("#b8c4d2"),
+            "bannerMeta", fontName=FONT_MONO, fontSize=7.8, leading=10.5,
+            textColor=colors.HexColor("#cbd5e1"),
         ),
         "sectionTitle": ParagraphStyle(
-            "sectionTitle", fontName=FONT_BOLD, fontSize=10.5, leading=13,
+            "sectionTitle", fontName=FONT_BOLD, fontSize=13.2, leading=16.5,
             textColor=INK,
         ),
         "sectionBadge": ParagraphStyle(
-            "sectionBadge", fontName=FONT_SANS, fontSize=7.4, leading=10,
+            "sectionBadge", fontName=FONT_SANS, fontSize=8.4, leading=11,
             textColor=INK,
         ),
         "sectionBadgeRight": ParagraphStyle(
-            "sectionBadgeRight", fontName=FONT_SANS, fontSize=7.4, leading=10,
+            "sectionBadgeRight", fontName=FONT_SANS, fontSize=8.4, leading=11,
             textColor=INK, alignment=TA_RIGHT,
         ),
         "itemBody": ParagraphStyle(
-            "itemBody", fontName=FONT_SANS, fontSize=8.2, leading=11.4,
+            "itemBody", fontName=FONT_SANS, fontSize=9.5, leading=12.9,
             textColor=INK_SOFT,
         ),
         "itemTitle": ParagraphStyle(
-            "itemTitle", fontName=FONT_BOLD, fontSize=8.6, leading=11.2,
+            "itemTitle", fontName=FONT_BOLD, fontSize=10.2, leading=13.2,
             textColor=INK,
         ),
         "timeCol": ParagraphStyle(
-            "timeCol", fontName=FONT_MONO, fontSize=6.9, leading=10,
+            "timeCol", fontName=FONT_MONO, fontSize=8.1, leading=11.0,
             textColor=MUTED,
         ),
         "muted": ParagraphStyle(
-            "muted", fontName=FONT_SANS, fontSize=7.8, leading=10.6,
+            "muted", fontName=FONT_SANS, fontSize=8.8, leading=12,
             textColor=MUTED,
         ),
         "monoMuted": ParagraphStyle(
-            "monoMuted", fontName=FONT_MONO, fontSize=6.9, leading=9.6,
+            "monoMuted", fontName=FONT_MONO, fontSize=8.3, leading=11.0,
             textColor=MUTED,
         ),
         "empty": ParagraphStyle(
-            "empty", fontName=FONT_SANS, fontSize=8, leading=11,
+            "empty", fontName=FONT_SANS, fontSize=9.0, leading=12.2,
             textColor=MUTED, spaceBefore=2, spaceAfter=2,
         ),
         "subhead": ParagraphStyle(
-            "subhead", fontName=FONT_MONO_BOLD, fontSize=7.2, leading=10,
-            textColor=colors.HexColor("#475467"), spaceBefore=10,
-            spaceAfter=3, keepWithNext=1,
+            "subhead", fontName=FONT_MONO_BOLD, fontSize=8.6, leading=11.5,
+            textColor=colors.HexColor("#475569"), spaceBefore=10,
+            spaceAfter=4, keepWithNext=1,
         ),
         "agentName": ParagraphStyle(
-            "agentName", fontName=FONT_BOLD, fontSize=11.5, leading=14,
+            "agentName", fontName=FONT_BOLD, fontSize=14.5, leading=18,
             textColor=INK,
         ),
         "agentBadges": ParagraphStyle(
-            "agentBadges", fontName=FONT_SANS, fontSize=7.4, leading=16,
+            "agentBadges", fontName=FONT_SANS, fontSize=8.4, leading=18,
             textColor=INK,
         ),
         "chipsWrap": ParagraphStyle(
-            "chipsWrap", fontName=FONT_SANS, fontSize=7.4, leading=17,
-            textColor=INK, spaceBefore=2, spaceAfter=4,
+            "chipsWrap", fontName=FONT_SANS, fontSize=8.4, leading=17.5,
+            textColor=INK,
         ),
         "kvLabel": ParagraphStyle(
-            "kvLabel", fontName=FONT_MONO_BOLD, fontSize=6.6, leading=9.4,
+            "kvLabel", fontName=FONT_MONO_BOLD, fontSize=7.6, leading=10.4,
             textColor=MUTED,
         ),
         "kvValue": ParagraphStyle(
-            "kvValue", fontName=FONT_SANS, fontSize=8.1, leading=11,
+            "kvValue", fontName=FONT_SANS, fontSize=9.4, leading=12.6,
             textColor=INK_SOFT,
         ),
     }
-
 
 def _banner(data, st):
     chips_html = "&#160;&#160;".join(
@@ -978,8 +977,8 @@ def _banner(data, st):
             st["eyebrow"],
         ),
         Paragraph(
-            f"Mission {_esc(data['missionId'])} · "
-            f"{_esc(data['scenario'])} · Profil {_esc(data['mode'])}",
+            f"Mission {_esc(data['missionId'])}&#160;· "
+            f"{_esc(data['scenario'])}&#160;· Profil&#160;{_esc(data['mode'])}",
             st["bannerTitle"],
         ),
         Spacer(1, 4),
@@ -995,11 +994,11 @@ def _banner(data, st):
     table = Table([[cells]], colWidths=[CONTENT_W])
     table.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, -1), INK),
-        ("LEFTPADDING", (0, 0), (-1, -1), 16),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 16),
-        ("TOPPADDING", (0, 0), (-1, -1), 15),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 12),
-        ("LINEBELOW", (0, 0), (-1, -1), 2.4, AMBER),
+        ("LEFTPADDING", (0, 0), (-1, -1), 20),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 20),
+        ("TOPPADDING", (0, 0), (-1, -1), 16),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 13),
+        ("LINEBELOW", (0, 0), (-1, -1), 2.8, AMBER),
     ]))
     return table
 
@@ -1018,17 +1017,18 @@ def _decision_band(data, st):
         st["itemBody"],
     )]
     if decision["reason"]:
-        cells.append(Spacer(1, 2))
+        cells.append(Spacer(1, 3))
         cells.append(Paragraph(_esc(decision["reason"]), st["monoMuted"]))
     table = Table([[cells]], colWidths=[CONTENT_W])
     table.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, -1), PANEL),
-        ("LINEBEFORE", (0, 0), (0, 0), 3, colors.HexColor(bar)),
-        ("LEFTPADDING", (0, 0), (-1, -1), 11),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 10),
+        ("LINEBEFORE", (0, 0), (0, 0), 3.2, colors.HexColor(bar)),
+        ("LEFTPADDING", (0, 0), (-1, -1), 14),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 12),
         ("TOPPADDING", (0, 0), (-1, -1), 8),
         ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
         ("TOPPADDING", (0, 0), (0, 0), 10),
+        ("BOTTOMPADDING", (0, 0), (0, 0), 10),
     ]))
     return table
 
@@ -1046,15 +1046,15 @@ def _section_header(section, st):
     )
     table = Table(
         [[left, right]],
-        colWidths=[CONTENT_W * 0.62, CONTENT_W * 0.38],
+        colWidths=[CONTENT_W * 0.52, CONTENT_W * 0.48],
     )
     table.setStyle(TableStyle([
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
         ("LEFTPADDING", (0, 0), (-1, -1), 0),
         ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-        ("TOPPADDING", (0, 0), (-1, -1), 14),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-        ("LINEBELOW", (0, 0), (-1, -1), 0.7, LINE),
+        ("TOPPADDING", (0, 0), (-1, -1), 16),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+        ("LINEBELOW", (0, 0), (-1, -1), 0.8, LINE),
     ]))
     table.keepWithNext = 1
     return table
@@ -1064,9 +1064,9 @@ def _item_card(content, bar_hex):
     table = Table([[content]], colWidths=[CONTENT_W])
     table.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, -1), PANEL),
-        ("LINEBEFORE", (0, 0), (0, 0), 2.4, colors.HexColor(bar_hex)),
-        ("LEFTPADDING", (0, 0), (-1, -1), 9),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+        ("LINEBEFORE", (0, 0), (0, 0), 3.0, colors.HexColor(bar_hex)),
+        ("LEFTPADDING", (0, 0), (-1, -1), 12),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 10),
         ("TOPPADDING", (0, 0), (-1, -1), 6),
         ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
     ]))
@@ -1077,33 +1077,33 @@ def _timeline_flowables(section, st):
     if not section["events"]:
         return [Paragraph(_esc(section["empty"]), st["empty"])]
     flowables = []
-    body_w = CONTENT_W - 64
+    body_w = CONTENT_W - 80
     for event in section["events"]:
         tone = event["tone"]
         fg, _bg, bar = _TONE_HEX[tone]
         time_p = Paragraph(_esc(event["time"]), st["timeCol"])
         body = (
-            f'<font name="{FONT_MONO_BOLD}" color="{fg}" size="6.8">'
+            f'<font name="{FONT_MONO_BOLD}" color="{fg}" size="8.2">'
             f'{_esc(event["kindLabel"])}</font>&#160;&#160;'
             f'<b>{_esc(event["title"])}</b>'
         )
         if event["detail"]:
             body += (
-                f'<br/><font color="#667085" size="7.7">'
+                f'<br/><font color="#64748b" size="9.1">'
                 f'{_esc(event["detail"])}</font>'
             )
         body_p = Paragraph(body, st["itemBody"])
-        table = Table([[time_p, body_p]], colWidths=[64, body_w])
+        table = Table([[time_p, body_p]], colWidths=[80, body_w])
         table.setStyle(TableStyle([
             ("VALIGN", (0, 0), (-1, -1), "TOP"),
             ("BACKGROUND", (0, 0), (-1, -1), PANEL),
-            ("LINEBEFORE", (0, 0), (0, 0), 2.4, colors.HexColor(bar)),
-            ("LEFTPADDING", (0, 0), (0, 0), 8),
-            ("RIGHTPADDING", (0, 0), (0, 0), 2),
-            ("LEFTPADDING", (1, 0), (1, 0), 4),
-            ("RIGHTPADDING", (1, 0), (1, 0), 8),
-            ("TOPPADDING", (0, 0), (-1, -1), 5),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+            ("LINEBEFORE", (0, 0), (0, 0), 3.0, colors.HexColor(bar)),
+            ("LEFTPADDING", (0, 0), (0, 0), 10),
+            ("RIGHTPADDING", (0, 0), (0, 0), 4),
+            ("LEFTPADDING", (1, 0), (1, 0), 8),
+            ("RIGHTPADDING", (1, 0), (1, 0), 10),
+            ("TOPPADDING", (0, 0), (-1, -1), 6),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
         ]))
         flowables.append(table)
         flowables.append(Spacer(1, 3))
@@ -1126,11 +1126,11 @@ def _findings_flowables(section, st):
         ]
         for line in finding["lines"]:
             parts.append(
-                f'<font color="#344054">{_esc(line)}</font>'
+                f'<font color="#334155">{_esc(line)}</font>'
             )
         if finding["ids"]:
             parts.append(
-                f'<font name="{FONT_MONO}" size="6.9" color="#667085">'
+                f'<font name="{FONT_MONO}" size="8.0" color="#64748b">'
                 f'{_esc(" · ".join(finding["ids"]))}</font>'
             )
         paragraph = Paragraph("<br/>".join(parts), st["itemBody"])
@@ -1149,14 +1149,14 @@ def _kv_table(rows, st, width):
         ]
         for label, value in rows
     ]
-    table = Table(data, colWidths=[96, max(80, width - 96)])
+    table = Table(data, colWidths=[116, max(80, width - 116)])
     table.setStyle(TableStyle([
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
         ("LEFTPADDING", (0, 0), (-1, -1), 0),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 4),
-        ("TOPPADDING", (0, 0), (-1, -1), 3.5),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 3.5),
-        ("LINEBELOW", (0, 0), (-1, -2), 0.4, HAIRLINE),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+        ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ("LINEBELOW", (0, 0), (-1, -2), 0.45, HAIRLINE),
     ]))
     return table
 
@@ -1164,7 +1164,7 @@ def _kv_table(rows, st, width):
 def _agent_flowables(section, st):
     flowables = []
     responsible = section["responsible"]
-    inner_w = CONTENT_W - 24
+    inner_w = CONTENT_W - 28
     if responsible:
         header = Paragraph(
             f'{_esc(responsible["label"])} · '
@@ -1199,15 +1199,17 @@ def _agent_flowables(section, st):
         )
         panel.setStyle(TableStyle([
             ("BACKGROUND", (0, 0), (-1, -1), PANEL),
-            ("LINEBEFORE", (0, 0), (0, 0), 3, colors.HexColor("#c0392b")),
-            ("LEFTPADDING", (0, 0), (-1, -1), 12),
-            ("RIGHTPADDING", (0, 0), (-1, -1), 12),
+            ("LINEBEFORE", (0, 0), (0, 0), 3.2, colors.HexColor("#c0392b")),
+            ("LEFTPADDING", (0, 0), (-1, -1), 14),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 14),
             ("TOPPADDING", (0, 0), (-1, -1), 2),
             ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
             ("TOPPADDING", (0, 0), (-1, 0), 10),
-            ("BOTTOMPADDING", (0, -1), (-1, -1), 10),
+            ("BOTTOMPADDING", (0, 0), (-1, 0), 2),
             ("TOPPADDING", (0, 1), (-1, 1), 0),
-            ("BOTTOMPADDING", (0, 1), (-1, 1), 0),
+            ("BOTTOMPADDING", (0, 1), (-1, 1), 3),
+            ("TOPPADDING", (0, 2), (-1, 2), 0),
+            ("BOTTOMPADDING", (0, -1), (-1, -1), 10),
         ]))
         flowables.append(panel)
     else:
@@ -1247,11 +1249,11 @@ def _evidence_flowables(section, st):
         ("TOPPADDING", (0, 0), (-1, -1), 0),
         ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
     ]))
-    flowables = [chip_table, Spacer(1, 4)]
+    flowables = [chip_table, Spacer(1, 5)]
     for block in section["blocks"]:
         flowables.append(Paragraph(
             f'{_esc(block["title"].upper())}&#160;&#160;'
-            f'<font color="#667085">{block["count"]}</font>',
+            f'<font color="#64748b">{block["count"]}</font>',
             st["subhead"],
         ))
         if not block["items"]:
@@ -1276,12 +1278,12 @@ def _evidence_flowables(section, st):
             body = "&#160;&#160;".join(title_parts)
             for meta in item["meta"]:
                 body += (
-                    f'<br/><font name="{FONT_MONO}" color="#667085" '
-                    f'size="7">' + _esc(meta) + "</font>"
+                    f'<br/><font name="{FONT_MONO}" color="#64748b" '
+                    f'size="8.1">' + _esc(meta) + "</font>"
                 )
             if item["note"]:
                 body += (
-                    f'<br/><font color="#344054" size="7.8">'
+                    f'<br/><font color="#334155" size="9.2">'
                     + _esc(item["note"]) + "</font>"
                 )
             flowables.append(_item_card([Paragraph(body, st["itemBody"])], bar_hex))
@@ -1295,29 +1297,29 @@ def _draw_footer(canvas, doc, mission_id):
     canvas.saveState()
     canvas.setStrokeColor(LINE)
     canvas.setLineWidth(0.6)
-    canvas.line(MARGIN_X, 28, PAGE_W - MARGIN_X, 28)
-    canvas.setFont(FONT_MONO, 6.8)
+    canvas.line(MARGIN_X, 31, PAGE_W - MARGIN_X, 31)
+    canvas.setFont(FONT_MONO, 8.0)
     canvas.setFillColor(MUTED)
     canvas.drawString(
-        MARGIN_X, 18, f"AgentTrace · Journal d'audit · {mission_id}"
+        MARGIN_X, 20, f"AgentTrace · Journal d'audit · {mission_id}"
     )
     canvas.restoreState()
 
 
 def _draw_later_header(canvas, doc, data):
     canvas.saveState()
-    canvas.setFont(FONT_MONO, 7)
+    canvas.setFont(FONT_MONO, 8.0)
     canvas.setFillColor(MUTED)
     canvas.drawString(
         MARGIN_X,
-        PAGE_H - 22,
+        PAGE_H - 25,
         "AGENTTRACE · JOURNAL D'AUDIT · Mission {} · {} · Profil {}".format(
             data["missionId"], data["scenario"], data["mode"]
         ),
     )
     canvas.setStrokeColor(LINE)
     canvas.setLineWidth(0.6)
-    canvas.line(MARGIN_X, PAGE_H - 27, PAGE_W - MARGIN_X, PAGE_H - 27)
+    canvas.line(MARGIN_X, PAGE_H - 30, PAGE_W - MARGIN_X, PAGE_H - 30)
     canvas.restoreState()
 
 
@@ -1340,11 +1342,11 @@ class _NumberedCanvas(pdf_canvas.Canvas):
 
     def _draw_page_number(self, page_count):
         self.saveState()
-        self.setFont(FONT_MONO, 6.8)
+        self.setFont(FONT_MONO, 8.0)
         self.setFillColor(MUTED)
         self.drawRightString(
             PAGE_W - MARGIN_X,
-            18,
+            20,
             f"Page {self._pageNumber} / {page_count}",
         )
         self.restoreState()
