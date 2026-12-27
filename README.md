@@ -17,7 +17,7 @@ detects abusive behaviour, and reconstructs verifiable evidence for each mission
 | Execution | MCP tools (`list_resources`, `read_resource`, `write_resource`), simulated S3 resources (`cloud-sim`) and CloudTrail-format audit events (`GetObject` / `PutObject`), human approval workflow | `lab/cloud_sim/`, `lab/agents/graph.py`, `backend/app/modules/approvals/` |
 | M4 - Detection | Five Sigma rules mapped to OWASP/ATLAS (excessive permissions, unauthorized access, delegation escalation, prompt injection, expired permission reuse); mappings exposed by `/monitoring/rules` and alerts | `lab/detection/` |
 | Audit & forensics | OpenTelemetry spans, decision journal, detections and CloudTrail events persisted in PostgreSQL; mission-scoped correlation, agent-chain verification, scope incidents; optional local-LLM incident explanation (advisory only, never decides) | `lab/observability/`, `lab/audit/`, `lab/forensics/` |
-| M6 - Forensic dashboard | Read-only single-page Streamlit dashboard adapted to persisted missions: **VUE PANORAMIQUE DÉTAILLÉE** animée at the top (auto-refreshed 5-lane panoramic scene of the latest persisted mission with its replay timeline; HUD, 6-step story strip and detail/forensic panels removed) then **ÉVALUATIONS** auto-refreshed (toolbar with columns, active-filter counter, density, CSV export and search; evaluation table with score pills, tool chips, tool-status progress/percentage/count and session IDs) then **PERFORMANCE** (30-day Performance Overview dual-axis chart and four key-statistics cards). Backend data comes exclusively from the monitoring API (no direct database access) | `dashboard/app.py` (Streamlit), `dashboard/panorama.py` (panoramic data model + animated HTML), `dashboard/insights.py` (evaluation rows/search/CSV, performance overview + charts, key stats, evaluation table HTML), monitoring endpoints in `backend/app/modules/monitoring/` |
+| M6 - Forensic dashboard | Read-only single-page Streamlit dashboard adapted to persisted missions: **VUE PANORAMIQUE DÉTAILLÉE** animée at the top (auto-refreshed 5-lane panoramic scene of the latest persisted mission with its replay timeline; HUD, 6-step story strip and detail/forensic panels removed) then **ÉVALUATIONS** auto-refreshed (toolbar with columns, active-filter counter, density, CSV export and search; evaluation table showing the 10 most recent missions, newest first, with score pills, tool chips, tool-status progress/percentage/count and session IDs) then **PERFORMANCE** (30-day Performance Overview dual-axis chart and four key-statistics cards). Backend data comes exclusively from the monitoring API (no direct database access) | `dashboard/app.py` (Streamlit), `dashboard/panorama.py` (panoramic data model + animated HTML), `dashboard/insights.py` (evaluation rows/search/CSV, performance overview + charts, key stats, evaluation table HTML), monitoring endpoints in `backend/app/modules/monitoring/` |
 
 Decisions are deterministic: `ALLOW` executes and is audited, `REQUIRE_APPROVAL`
 waits for a human, `DENY` blocks, logs and raises an M4 alert. The LLM never
@@ -180,7 +180,7 @@ order:
 | Section | Content |
 |---|---|
 | **1. VUE PANORAMIQUE DÉTAILLÉE** | Auto-refreshed animated 5-lane panoramic scene of the latest persisted mission: interactive nodes/edges lit step by step, replay timeline (`⏮ ◀ ▶/PAUSE ▶ ⏭`, slider, event ticks). No HUD, no 6-step story strip, no detail/forensic panels, no mission selector and no external refresh button |
-| **2. ÉVALUATIONS** | Auto-refreshed toolbar (COLONNES, active-filter/row counter, DENSITÉ, EXPORTER CSV, RECHERCHE) and evaluation table of persisted missions with score pills, tool chips, tool-status progress/percentage/count and session ID |
+| **2. ÉVALUATIONS** | Auto-refreshed toolbar (COLONNES, active-filter/row counter, DENSITÉ, EXPORTER CSV, RECHERCHE) and evaluation table of the 10 most recent persisted missions (newest first) with score pills, tool chips, tool-status progress/percentage/count and session ID; search and CSV export still cover the full filtered history |
 | **3. PERFORMANCE** | 30-day Performance Overview chart (purple proofs area, blue missions bars, green evaluations line, dual axes, legend) and four key-statistics cards |
 
 The HUD, the RÉCIT D'ATTAQUE story strip, all bottom panels (sélection,
@@ -197,7 +197,12 @@ REPLAY and INCIDENTS / FORENSICS tabs are not displayed anymore.
   x/y ligne(s)`), DENSITÉ (`Compacte` / `Confortable`), EXPORTER CSV
   (filtered rows, UTF-8 with BOM) and RECHERCHE (mission, scenario, profile,
   outcome, tools, score reason).
-- **Table des évaluations** — columns: Horodatage, Nom (scenario with
+- **Table des évaluations** — shows the 10 most recent missions (sorted newest
+  first, refreshed automatically; the footer states `10 évaluation(s)
+  affichée(s) sur N · 10 plus récentes · recherche et export CSV sur tout
+  l'historique`). RECHERCHE filters the full history before limiting to the
+  most recent matches, and EXPORTER CSV exports all filtered rows. Columns:
+  Horodatage, Nom (scenario with
   `Profil B*` pill and ATTAQUE / LÉGITIME kind), Essais (number of persisted
   M5 decisions, or 1 for a span-only mission), Score (`1` green / `0` red /
   `—` unscored, with reason tooltip), Outils évalués (per-tool chips: green
@@ -232,7 +237,7 @@ REPLAY and INCIDENTS / FORENSICS tabs are not displayed anymore.
 | Criterion | Where it is covered |
 |---|---|
 | 1. Detailed animated panoramic view auto-refreshes without an external button | Live fragment polls missions, alerts, approvals, rules and the latest mission forensic every 2s; the view always targets the newest persisted mission and reruns when the payload signature changes |
-| 2. Evaluation table auto-refreshes | Same live fragment clears the cache and reruns the page when the mission signature changes |
+| 2. Evaluation table auto-refreshes and stays compact with recent data | Same live fragment clears the cache and reruns the page when the mission signature changes; the table always shows the 10 most recent missions, newest first, and never truncates to old rows |
 | 3. Evaluation table search, scoring and export work | `build_evaluation_rows` / `filter_evaluation_rows` / `build_evaluation_csv` with ÉVALUATIONS toolbar, density, columns, search and CSV export |
 | 4. Performance overview and key statistics reflect persisted missions | PERFORMANCE 30-day dual-axis chart and four cards computed from `/monitoring/missions` evidence |
 | 5. Empty or missing evidence | Explicit absence messages (`ev-empty`, empty window message, panorama absence message), never fabricated data or fake hash-chain labels |

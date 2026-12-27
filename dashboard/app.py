@@ -46,6 +46,7 @@ REFRESH_SECONDS = max(
     1.0,
     float(os.getenv("AGENTTRACE_DASHBOARD_REFRESH_SECONDS", "2")),
 )
+EVAL_RECENT_ROWS = 10
 
 HEADERS = {
     "X-AgentTrace-Monitoring-Token": MONITORING_TOKEN
@@ -725,12 +726,20 @@ def render_evaluations(missions_data):
                 width="stretch",
             )
 
+    visible_rows = filtered[:EVAL_RECENT_ROWS]
+    visible_note = ""
+    if len(filtered) > len(visible_rows):
+        visible_note = (
+            f"{len(visible_rows)} plus récentes · recherche et export CSV "
+            "sur tout l'historique"
+        )
     st.markdown(
         build_evaluations_table_html(
-            filtered,
+            visible_rows,
             columns_mode=columns_mode,
             density=density,
             total_rows=len(rows),
+            visible_note=visible_note,
         ),
         unsafe_allow_html=True,
     )

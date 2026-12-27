@@ -1446,6 +1446,7 @@ def build_evaluations_table_html(
     columns_mode=COLUMNS_ALL,
     density=DENSITY_COMPACT,
     total_rows=None,
+    visible_note="",
 ):
     """Render the dark evaluations table with pills, chips and progress bars."""
     rows = [row for row in (rows or []) if isinstance(row, dict)]
@@ -1551,9 +1552,10 @@ def build_evaluations_table_html(
     else:
         empty = ''
     total = len(rows) if total_rows is None else _int(total_rows)
+    note = f" · {_e(visible_note)}" if visible_note else ""
     footer = (
         f'<div class="ev-table-footer">{len(rows)} évaluation(s) affichée(s) '
-        f'sur {total}</div>'
+        f'sur {total}{note}</div>'
     )
     return (
         f'<div class="ev-table-wrap {density_class}">'
