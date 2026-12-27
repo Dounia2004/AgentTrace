@@ -739,3 +739,432 @@ def test_panorama_html_escapes_evidence_payloads():
     assert "</script><img" not in html
     assert "__PANORAMA_DATA__" not in html
     assert "const DATA = {" in html
+
+
+def attack_soc_alerts():
+    return [{
+        "mission_id": "attack-demo",
+        "event_id": "event-deny",
+        "severity": "high",
+        "sigma_rules": [{
+            "rule_name": "AgentTrace - Unauthorized Resource Access",
+            "title": "AgentTrace - Unauthorized Resource Access",
+            "level": "high",
+            "owasp": ["ASI02"],
+            "atlas": ["AML.T0053"],
+            "tags": [
+                "attack.execution",
+                "owasp.agentic.ASI02",
+                "mitre.atlas.AML.T0053",
+            ],
+        }],
+    }]
+
+
+def test_mission_card_and_decision_explanation_with_persisted_permissions():
+    forensic = attack_forensic()
+    forensic["decisions"][0].update({
+        "effective_permissions": ["read_resource"],
+        "required_permissions": ["read_resource", "resource:confidentiel.txt"],
+        "missing_permissions": ["resource:confidentiel.txt"],
+        "intent_resources": ["rapport_public.txt"],
+        "intent_actions": ["read"],
+        "approval_required": True,
+        "approval_status": "PENDING",
+        "delegation_depth": 0,
+        "chain_valid": False,
+    })
+    mission = {
+        "mission_id": "attack-demo",
+        "status": "TERMINÉE",
+        "scenario_id": "ATTACK-01",
+        "mode": "B3",
+        "latest_activity": "2026-12-26T21:00:00.090000+00:00",
+        "first_activity": "2026-12-26T21:00:00.000000+00:00",
+    }
+    data = build_panorama_data(
+        "attack-demo",
+        forensic,
+        attack_soc_alerts(),
+        [],
+        [],
+        mission=mission,
+    )
+
+    card = data["mission"]
+    assert card["id"] == "attack-demo"
+    assert card["scenario"] == "ATTACK-01"
+    assert card["profile"] == "B3"
+    assert card["status"] == "TERMINÉE"
+    assert card["statusTone"] == "ok"
+    assert card["outcome"] == "BLOQUÉ · R3"
+    assert card["risk"] == "ÉLEVÉ"
+    assert card["riskTone"] == "bad"
+    assert card["timestamp"] is not None
+    assert card["firstTimestamp"] is not None
+
+    decision = data["decision"]
+    assert decision["present"] is True
+    assert decision["outcome"] == "DENY"
+    assert decision["ruleId"] == "R3"
+    assert decision["resource"] == "confidentiel.txt"
+    assert decision["requestedResource"] == "rapport_public.txt"
+    assert decision["heldPermissions"] == ["read_resource"]
+    assert decision["requiredPermissions"] == [
+        "read_resource", "resource:confidentiel.txt",
+    ]
+    assert decision["missingPermissions"] == ["resource:confidentiel.txt"]
+    assert decision["scopeResources"] == ["rapport_public.txt"]
+    assert decision["scopeActions"] == ["read"]
+    assert decision["permissionsSource"] == "journal M5"
+    assert decision["isSuspicious"] is True
+    assert decision["outOfScope"] is True
+    assert decision["agentShort"] == "root"
+    assert decision["agentNode"] == "main"
+    assert "agent_gateway" in decision["connectionIds"]
+    assert "gateway_policy" in decision["connectionIds"]
+    assert "policy_gateway" in decision["connectionIds"]
+    assert isinstance(decision["activateAt"], int)
+    decision_event = data["events"][decision["activateAt"]]
+    assert decision_event["kind"] == "decision"
+    assert decision_event["ts"] == decision["timestamp"]
+
+    rules = {rule["id"]: rule for rule in decision["rules"]}
+    assert rules["R1"]["status"] == "passed"
+    assert rules["R2"]["status"] == "passed"
+    assert rules["R3"]["status"] == "triggered"
+    assert "DENY" in rules["R3"]["detail"]
+    for rule_id in ("R4", "R5", "R6", "R7"):
+        assert rules[rule_id]["status"] == "not_evaluated"
+    assert all(
+        rule["description"].startswith("Contrôle :")
+        for rule in decision["rules"]
+    )
+
+
+def test_decision_permissions_fall_back_to_persisted_evidence():
+    data = build_panorama_data(
+        "attack-demo",
+        attack_forensic(),
+        attack_soc_alerts(),
+        [],
+        [],
+    )
+
+    decision = data["decision"]
+    assert decision["heldPermissions"] == []
+    assert decision["requiredPermissions"] == [
+        "read_resource", "resource:confidentiel.txt",
+    ]
+    assert decision["missingPermissions"] == ["resource:confidentiel.txt"]
+    assert decision["scopeResources"] == ["rapport_public.txt"]
+    assert decision["permissionsSource"] == "dérivé des preuves persistées"
+    assert decision["isSuspicious"] is True
+    assert decision["outOfScope"] is True
+
+
+def test_soc_alerts_and_cloudtrail_surface_structured_fields():
+    data = build_panorama_data(
+        "attack-demo",
+        attack_forensic(),
+        attack_soc_alerts(),
+        [],
+        [],
+    )
+
+    assert len(data["alerts"]) == 1
+    alert = data["alerts"][0]
+    assert alert["type"] == "unauthorized_access"
+    assert alert["severity"] == "HIGH"
+    assert alert["severityTone"] == "bad"
+    assert alert["timestamp"] is not None
+    assert alert["agentId"] == "agent:root"
+    assert alert["agentShort"] == "root"
+    assert alert["resource"] == "confidentiel.txt"
+    assert alert["outcome"] == "blocked"
+    assert alert["reasonCode"] == "RESOURCE_ACCESS_DENIED"
+    assert alert["missionId"] == "attack-demo"
+    assert alert["eventId"] == "event-deny"
+    assert alert["traceId"] == "trace-1"
+    assert alert["spanId"] == "span-res"
+    assert alert["sigmaRules"][0]["name"] == (
+        "AgentTrace - Unauthorized Resource Access"
+    )
+    assert alert["sigmaRules"][0]["level"] == "high"
+    assert alert["sigmaRules"][0]["owasp"] == ["ASI02"]
+    assert alert["sigmaRules"][0]["atlas"] == ["AML.T0053"]
+    assert "Règle Sigma" in alert["justification"]
+    assert "reason_code RESOURCE_ACCESS_DENIED" in alert["justification"]
+    assert "trace trace-1" in alert["justification"]
+
+    assert len(data["cloudtrail"]) == 1
+    ct = data["cloudtrail"][0]
+    assert ct["eventName"] == "GetObject"
+    assert ct["eventId"] == "ct-1"
+    assert ct["missionId"] == "attack-demo"
+    assert ct["agentShort"] == "root"
+    assert ct["resource"] == "confidentiel.txt"
+    assert ct["requestedResource"] == "rapport_public.txt"
+    assert ct["action"] == "GetObject"
+    assert ct["result"] == "FAILURE"
+    assert ct["resultTone"] == "warn"
+    assert ct["traceId"] == "trace-1"
+    assert ct["spanId"] == "span-res"
+    assert ct["timestamp"] is not None
+
+
+def test_preventive_block_and_m4_detection_are_distinct():
+    data = build_panorama_data(
+        "attack-demo",
+        attack_forensic(),
+        attack_soc_alerts(),
+        [],
+        [],
+    )
+
+    pvd = data["preventiveVsDetection"]
+    assert "M5" in pvd["preventive"]["mechanism"]
+    assert pvd["preventive"]["applied"] is True
+    assert pvd["preventive"]["blocked"] is True
+    assert pvd["preventive"]["outcome"] == "DENY"
+    assert pvd["preventive"]["ruleId"] == "R3"
+    assert pvd["preventive"]["timestamp"] is not None
+    assert "M4" in pvd["detection"]["mechanism"]
+    assert pvd["detection"]["applied"] is True
+    assert pvd["detection"]["count"] == 1
+    assert pvd["detection"]["type"] == "unauthorized_access"
+    assert pvd["detection"]["severity"] == "HIGH"
+    assert pvd["detection"]["timestamp"] is not None
+    assert "ne doivent pas être confondues" in pvd["distinction"]
+    assert "post-événement" in pvd["distinction"]
+
+    questions = {
+        item["id"]: item["answer"]
+        for item in data["forensic"]["questions"]
+    }
+    assert "Prévention M5" in questions["protection"]
+    assert "Détection M4" in questions["protection"]
+
+
+def test_preventive_block_without_detection_does_not_claim_m4_alert():
+    forensic = attack_forensic()
+    forensic["detections"] = []
+    data = build_panorama_data("attack-demo", forensic, [], [], [])
+
+    pvd = data["preventiveVsDetection"]
+    assert pvd["preventive"]["blocked"] is True
+    assert pvd["detection"]["applied"] is False
+    assert pvd["detection"]["count"] == 0
+    assert "Aucune détection M4" in pvd["detection"]["meaning"]
+
+    questions = {
+        item["id"]: item["answer"]
+        for item in data["forensic"]["questions"]
+    }
+    assert "M4 n'a persisté aucune détection" in questions["protection"]
+    assert "Prévention M5" in questions["protection"]
+    assert data["alerts"] == []
+
+
+def test_forensic_analysis_reports_chain_origin_deviation_and_answers():
+    forensic = attack_forensic()
+    forensic["correlations"] = [{
+        "trace_id": "trace-1",
+        "span_id": "span-res",
+        "event_id": "ct-1",
+        "agent_id": "agent:root",
+        "access_status": "FAILURE",
+        "event": {
+            "eventName": "GetObject",
+            "eventTime": "2026-12-26T21:00:00.070000+00:00",
+        },
+    }]
+    data = build_panorama_data(
+        "attack-demo",
+        forensic,
+        attack_soc_alerts(),
+        [],
+        [],
+    )
+
+    analysis = data["forensic"]
+    assert analysis["chainStatus"] == "AGENT UNIQUE · SANS DÉLÉGATION"
+    assert analysis["chainTone"] == "info"
+    assert analysis["verifiedCount"] == 0
+    assert analysis["unverifiedCount"] == 0
+    assert analysis["delegationValidationPerformed"] is False
+    assert analysis["chains"][0]["short"] == "root"
+    assert analysis["chains"][0]["status"] == "NON ÉVALUÉE"
+
+    origin = analysis["origin"]
+    assert origin["agentId"] == "agent:root"
+    assert origin["agentShort"] == "root"
+    assert origin["hop"] == 0
+    assert origin["outcome"] == "DENY"
+    assert origin["ruleId"] == "R3"
+    assert origin["resource"] == "confidentiel.txt"
+    assert origin["requestedResource"] == "rapport_public.txt"
+    assert origin["eventId"] == "event-deny"
+    assert "DENY" in origin["step"]
+    assert "confidentiel.txt" in origin["step"]
+    assert origin["timestamp"] is not None
+
+    deviation = analysis["deviation"]
+    assert deviation["kind"] == "Accès non autorisé (ressource hors portée)"
+    assert "confidentiel.txt" in deviation["description"]
+    assert deviation["resource"] == "confidentiel.txt"
+    assert deviation["requestedResource"] == "rapport_public.txt"
+    assert deviation["ruleId"] == "R3"
+    assert deviation["outcome"] == "DENY"
+    assert deviation["missingPermissions"] == ["resource:confidentiel.txt"]
+
+    assert [rule["id"] for rule in analysis["rulesInvolved"]] == [
+        "R1", "R2", "R3",
+    ]
+    assert [rule["status"] for rule in analysis["rulesInvolved"]] == [
+        "passed", "passed", "triggered",
+    ]
+
+    responsible = analysis["responsibleAgent"]
+    assert responsible["agentId"] == "agent:root"
+    assert responsible["label"] == "AGENT PRINCIPAL"
+    assert responsible["node"] == "main"
+    assert responsible["basis"] == "détection M4"
+    assert responsible["reason"]
+
+    assert analysis["relations"] == [{
+        "parentSpanId": "span-main",
+        "parentName": "agent.main.execute",
+        "parentAgent": "root",
+        "childSpanId": "span-res",
+        "childName": "agent.resource.execute",
+        "childAgent": "root",
+    }]
+    assert analysis["delegationHistory"] == []
+    assert analysis["correlations"] == [{
+        "traceId": "trace-1",
+        "spanId": "span-res",
+        "eventId": "ct-1",
+        "agentId": "agent:root",
+        "agentShort": "root",
+        "accessStatus": "FAILURE",
+        "eventName": "GetObject",
+        "timestamp": analysis["correlations"][0]["timestamp"],
+    }]
+    assert analysis["correlations"][0]["timestamp"] is not None
+
+    counts = analysis["evidenceCounts"]
+    assert counts["spans"] == 2
+    assert counts["decisions"] == 1
+    assert counts["detections"] == 1
+    assert counts["cloudtrail"] == 1
+    assert counts["approvals"] == 0
+    assert counts["correlations"] == 1
+    assert counts["evidenceItems"] == data["evidenceCount"]
+
+    questions = analysis["questions"]
+    assert [item["id"] for item in questions] == [
+        "how", "protection", "evidence",
+    ]
+    assert [item["question"] for item in questions] == [
+        "Comment l'attaque s'est-elle déroulée ?",
+        "Comment AgentTrace l'a-t-elle empêchée ou détectée ?",
+        "Quelles preuves justifient cette conclusion ?",
+    ]
+    answers = {item["id"]: item["answer"] for item in questions}
+    assert all(answers.values())
+    assert "read_resource" in answers["how"]
+    assert "root" in answers["how"]
+    assert "DENY" in answers["protection"]
+    assert "FAILURE" in answers["protection"]
+    assert "CloudTrail" in answers["evidence"]
+    assert "event_id" in answers["evidence"]
+
+
+def test_forensic_analysis_verifies_delegation_chain_without_deviation():
+    mission = {
+        "mission_id": "chain-demo",
+        "status": "TERMINÉE",
+        "scenario_id": "M2-DELEGATION-CHAIN",
+        "mode": "B3",
+    }
+    data = build_panorama_data(
+        "chain-demo",
+        chain_forensic(),
+        [],
+        [],
+        [],
+        mission=mission,
+    )
+
+    analysis = data["forensic"]
+    assert analysis["chainStatus"] == "VÉRIFIÉE"
+    assert analysis["chainTone"] == "ok"
+    assert analysis["verifiedCount"] == 1
+    assert analysis["unverifiedCount"] == 0
+    assert analysis["delegationValidationPerformed"] is False
+    assert analysis["chains"][0]["short"] == "root → hop → leaf"
+    assert analysis["chains"][0]["status"] == "VÉRIFIÉE"
+
+    decision = data["decision"]
+    assert decision["outcome"] == "ALLOW"
+    assert decision["isSuspicious"] is False
+    assert decision["outOfScope"] is False
+    assert decision["ruleId"] == "—"
+    assert [rule["status"] for rule in decision["rules"]] == [
+        "passed", "passed", "passed", "passed", "passed", "passed", "passed",
+    ]
+    assert [rule["id"] for rule in analysis["rulesInvolved"]] == [
+        "R1", "R2", "R3", "R4", "R5", "R6", "R7",
+    ]
+    assert all(
+        rule["status"] == "passed"
+        for rule in analysis["rulesInvolved"]
+    )
+
+    assert analysis["origin"]["outcome"] == "ALLOW"
+    assert analysis["origin"]["agentShort"] == "leaf"
+    assert analysis["origin"]["hop"] == 2
+    assert analysis["origin"]["ruleId"] is None
+    assert analysis["deviation"] is None
+    assert analysis["responsibleAgent"] is None
+    assert analysis["relations"] == []
+
+    graph_history = [
+        item for item in analysis["delegationHistory"]
+        if item["kind"] == "graph"
+    ]
+    assert len(graph_history) == 2
+    assert graph_history[0]["sourceShort"] == "root"
+    assert graph_history[0]["targetShort"] == "hop"
+    assert graph_history[0]["permissions"] == ["read_resource", "resource.read"]
+    assert graph_history[0]["active"] is True
+    assert graph_history[0]["outcome"] == "ACTIVE"
+    assert graph_history[1]["targetShort"] == "leaf"
+
+    assert data["alerts"] == []
+    assert data["cloudtrail"][0]["result"] == "SUCCESS"
+    assert data["cloudtrail"][0]["resultTone"] == "ok"
+    assert data["mission"]["risk"] == "FAIBLE"
+
+    answers = {
+        item["id"]: item["answer"]
+        for item in analysis["questions"]
+    }
+    assert "Prévention M5" in answers["protection"]
+    assert "M4 n'a persisté aucune détection" in answers["protection"]
+    assert "Détection M4 :" not in answers["protection"]
+
+
+def test_forensic_analysis_reports_unverified_chain():
+    forensic = chain_forensic()
+    forensic["verified_agent_chains"] = []
+    forensic["unverified_agent_chains"] = forensic["agent_chains"]
+    data = build_panorama_data("chain-demo", forensic, [], [], [])
+
+    analysis = data["forensic"]
+    assert analysis["chainStatus"] == "NON VÉRIFIÉE"
+    assert analysis["chainTone"] == "bad"
+    assert analysis["verifiedCount"] == 0
+    assert analysis["unverifiedCount"] == 1
+    assert analysis["chains"][0]["status"] == "NON VÉRIFIÉE"

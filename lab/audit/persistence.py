@@ -243,25 +243,77 @@ def list_persisted_missions() -> list[dict] | None:
             SELECT mission_id, 'cloudtrail_events', timestamp
             FROM cloudtrail_events
             WHERE mission_id IS NOT NULL AND btrim(mission_id) <> ''
+        ),
+        mission_stats AS (
+            SELECT
+                mission_id,
+                COUNT(*) FILTER (
+                    WHERE evidence_type = 'spans'
+                ) AS spans,
+                COUNT(*) FILTER (
+                    WHERE evidence_type = 'decisions'
+                ) AS decisions,
+                COUNT(*) FILTER (
+                    WHERE evidence_type = 'detections'
+                ) AS detections,
+                COUNT(*) FILTER (
+                    WHERE evidence_type = 'cloudtrail_events'
+                ) AS cloudtrail_events,
+                MIN(activity_at) AS first_activity,
+                MAX(activity_at) AS latest_activity
+            FROM evidence
+            GROUP BY mission_id
         )
         SELECT
-            mission_id,
-            COUNT(*) FILTER (
-                WHERE evidence_type = 'spans'
-            ) AS spans,
-            COUNT(*) FILTER (
-                WHERE evidence_type = 'decisions'
-            ) AS decisions,
-            COUNT(*) FILTER (
-                WHERE evidence_type = 'detections'
-            ) AS detections,
-            COUNT(*) FILTER (
-                WHERE evidence_type = 'cloudtrail_events'
-            ) AS cloudtrail_events,
-            MAX(activity_at) AS latest_activity
-        FROM evidence
-        GROUP BY mission_id
-        ORDER BY latest_activity DESC NULLS LAST, mission_id ASC
+            s.mission_id,
+            s.spans,
+            s.decisions,
+            s.detections,
+            s.cloudtrail_events,
+            s.latest_activity,
+            s.first_activity,
+            (
+                SELECT d.payload->>'mode'
+                FROM decision_log d
+                WHERE d.mission_id = s.mission_id
+                ORDER BY d.timestamp DESC NULLS LAST, d.event_id DESC
+                LIMIT 1
+            ) AS mode,
+            (
+                SELECT o.payload->'attributes'->>'scenario.id'
+                FROM otel_spans o
+                WHERE o.mission_id = s.mission_id
+                  AND NULLIF(o.payload->'attributes'->>'scenario.id', '') IS NOT NULL
+                ORDER BY o.start_time ASC NULLS LAST
+                LIMIT 1
+            ) AS span_scenario,
+            (
+                SELECT c.payload->'additionalEventData'->'AgentTrace'->>'scenarioId'
+                FROM cloudtrail_events c
+                WHERE c.mission_id = s.mission_id
+                  AND NULLIF(
+                      c.payload->'additionalEventData'->'AgentTrace'->>'scenarioId',
+                      ''
+                  ) IS NOT NULL
+                ORDER BY c.timestamp DESC NULLS LAST, c.event_id DESC
+                LIMIT 1
+            ) AS cloudtrail_scenario,
+            (
+                SELECT d.payload->>'outcome'
+                FROM decision_log d
+                WHERE d.mission_id = s.mission_id
+                ORDER BY d.timestamp DESC NULLS LAST, d.event_id DESC
+                LIMIT 1
+            ) AS last_outcome,
+            (
+                SELECT c.payload->'additionalEventData'->'AgentTrace'->>'accessStatus'
+                FROM cloudtrail_events c
+                WHERE c.mission_id = s.mission_id
+                ORDER BY c.timestamp DESC NULLS LAST, c.event_id DESC
+                LIMIT 1
+            ) AS last_access
+        FROM mission_stats s
+        ORDER BY s.latest_activity DESC NULLS LAST, s.mission_id ASC
     """
 
     try:
@@ -276,9 +328,62 @@ def list_persisted_missions() -> list[dict] | None:
                 "detections": row[3],
                 "cloudtrail_events": row[4],
                 "latest_activity": row[5],
+                "first_activity": row[6],
+                "mode": row[7],
+                "scenario_id": row[8] or row[9],
+                "last_outcome": row[10],
+                "last_access": row[11],
             }
             for row in rows
         ]
+    finally:
+        connection.close()
+
+
+def load_soc_overview() -> dict | None:
+    """Return SOC-wide persisted evidence and access counters."""
+    connection = _connection()
+    if connection is None:
+        return None
+
+    query = """
+        SELECT
+            (SELECT COUNT(*) FROM otel_spans) AS spans,
+            (SELECT COUNT(*) FROM decision_log) AS decisions,
+            (SELECT COUNT(*) FROM detection_events) AS detections,
+            (SELECT COUNT(*) FROM cloudtrail_events) AS cloudtrail_events,
+            (SELECT COUNT(*) FROM decision_log
+             WHERE payload->>'outcome' = 'DENY') AS blocked_decisions,
+            (SELECT COUNT(*) FROM decision_log
+             WHERE payload->>'outcome' = 'ALLOW') AS allowed_decisions,
+            (SELECT COUNT(*) FROM decision_log
+             WHERE payload->>'outcome' = 'REQUIRE_APPROVAL') AS approval_decisions,
+            (SELECT COUNT(*) FROM cloudtrail_events
+             WHERE payload->'additionalEventData'->'AgentTrace'->>'accessStatus' = 'FAILURE'
+                OR payload->>'errorCode' IS NOT NULL) AS failed_accesses,
+            (SELECT COUNT(*) FROM cloudtrail_events
+             WHERE COALESCE(
+                 payload->'additionalEventData'->'AgentTrace'->>'accessStatus',
+                 CASE WHEN payload->>'errorCode' IS NULL THEN 'SUCCESS' ELSE 'FAILURE' END
+             ) = 'SUCCESS') AS successful_accesses
+    """
+
+    try:
+        with connection:
+            row = connection.execute(query).fetchone()
+        if row is None:
+            return None
+        return {
+            "spans": row[0],
+            "decisions": row[1],
+            "detections": row[2],
+            "cloudtrail_events": row[3],
+            "blocked_decisions": row[4],
+            "allowed_decisions": row[5],
+            "approval_decisions": row[6],
+            "failed_accesses": row[7],
+            "successful_accesses": row[8],
+        }
     finally:
         connection.close()
 

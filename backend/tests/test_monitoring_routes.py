@@ -384,3 +384,175 @@ def test_approvals_returns_human_approval_requests(monkeypatch):
     assert data["approvals"][0]["mission_id"] == "mission-approval"
     assert data["approvals"][0]["status"] == "PENDING"
     assert data["approvals"][0]["reason"]
+
+
+def test_stats_exposes_soc_counters_and_risk_level(monkeypatch):
+    monkeypatch.setattr(routes, "load_recent_detections", lambda **kwargs: [])
+    monkeypatch.setattr(
+        routes,
+        "load_soc_overview",
+        lambda: {
+            "spans": 12,
+            "decisions": 9,
+            "detections": 3,
+            "cloudtrail_events": 5,
+            "blocked_decisions": 4,
+            "allowed_decisions": 6,
+            "approval_decisions": 1,
+            "failed_accesses": 4,
+            "successful_accesses": 5,
+        },
+    )
+
+    with TestClient(app) as client:
+        response = client.get("/monitoring/stats")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["soc_events"] == 29
+    assert data["alerts_total"] == 0
+    assert data["evidence"] == {
+        "spans": 12,
+        "decisions": 9,
+        "detections": 3,
+        "cloudtrail_events": 5,
+    }
+    assert data["access"] == {
+        "blocked": 4,
+        "allowed": 6,
+        "require_approval": 1,
+        "failed_accesses": 4,
+        "successful_accesses": 5,
+    }
+    assert data["risk_level"] == "ÉLEVÉ"
+
+
+def test_stats_risk_level_is_moyen_for_pending_approval_only(monkeypatch):
+    monkeypatch.setattr(routes, "load_recent_detections", lambda **kwargs: [])
+    monkeypatch.setattr(
+        routes,
+        "load_soc_overview",
+        lambda: {
+            "spans": 2,
+            "decisions": 1,
+            "detections": 0,
+            "cloudtrail_events": 0,
+            "blocked_decisions": 0,
+            "allowed_decisions": 0,
+            "approval_decisions": 1,
+            "failed_accesses": 0,
+            "successful_accesses": 0,
+        },
+    )
+
+    with TestClient(app) as client:
+        response = client.get("/monitoring/stats")
+
+    assert response.status_code == 200
+    assert response.json()["risk_level"] == "MOYEN"
+
+
+def test_stats_falls_back_when_soc_overview_unavailable(monkeypatch):
+    events = [
+        {
+            "event_type": "unauthorized_access",
+            "event_outcome": "blocked",
+            "event_dataset": "agenttrace.security",
+        },
+        {
+            "event_type": "prompt_injection",
+            "event_outcome": "blocked",
+            "event_dataset": "agenttrace.security",
+        },
+    ]
+
+    def unavailable():
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(routes, "load_recent_detections", lambda **kwargs: events)
+    monkeypatch.setattr(routes, "load_soc_overview", unavailable)
+
+    with TestClient(app) as client:
+        response = client.get("/monitoring/stats")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["soc_events"] == 2
+    assert data["evidence"]["detections"] == 2
+    assert data["evidence"]["spans"] == 0
+    assert data["access"]["blocked"] == 2
+    assert data["risk_level"] != "AUCUN"
+
+
+def test_missions_status_prioritizes_terminal_evidence(monkeypatch):
+    from backend.app.modules.approvals.service import ApprovalRegistry
+
+    registry = ApprovalRegistry()
+    for mission_id in ("mission-terminal", "mission-pending"):
+        registry.create(
+            mission_id=mission_id,
+            user_request="Sensitive request",
+            reason="Approval required",
+        )
+    monkeypatch.setattr(routes, "approval_registry", registry)
+
+    missions = [
+        {
+            "mission_id": "mission-terminal",
+            "spans": 2,
+            "decisions": 2,
+            "detections": 1,
+            "cloudtrail_events": 1,
+            "last_outcome": "DENY",
+            "last_access": "FAILURE",
+        },
+        {
+            "mission_id": "mission-approval",
+            "spans": 1,
+            "decisions": 1,
+            "detections": 0,
+            "cloudtrail_events": 0,
+            "last_outcome": "REQUIRE_APPROVAL",
+        },
+        {
+            "mission_id": "mission-pending",
+            "spans": 1,
+            "decisions": 0,
+            "detections": 0,
+            "cloudtrail_events": 0,
+            "last_outcome": None,
+        },
+        {
+            "mission_id": "mission-running",
+            "spans": 1,
+            "decisions": 0,
+            "detections": 0,
+            "cloudtrail_events": 0,
+            "last_outcome": None,
+        },
+        {
+            "mission_id": "mission-allowed",
+            "spans": 1,
+            "decisions": 1,
+            "detections": 0,
+            "cloudtrail_events": 0,
+            "last_outcome": "ALLOW",
+        },
+    ]
+    monkeypatch.setattr(routes, "list_persisted_missions", lambda: missions)
+
+    with TestClient(app) as client:
+        response = client.get("/monitoring/missions")
+
+    assert response.status_code == 200
+    statuses = {
+        item["mission_id"]: item["status"]
+        for item in response.json()["missions"]
+    }
+    assert statuses == {
+        "mission-terminal": "TERMINÉE",
+        "mission-approval": "EN ATTENTE",
+        "mission-pending": "EN ATTENTE",
+        "mission-running": "EN COURS",
+        "mission-allowed": "TERMINÉE",
+    }

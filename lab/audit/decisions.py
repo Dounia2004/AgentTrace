@@ -33,6 +33,21 @@ class DecisionAuditEvent(BaseModel):
     reason: str
     evaluated_rules: list[str] = Field(default_factory=list)
 
+    agent_permissions: list[str] = Field(default_factory=list)
+    effective_permissions: list[str] = Field(default_factory=list)
+    parent_permissions: list[str] = Field(default_factory=list)
+    delegated_permissions: list[str] = Field(default_factory=list)
+    intent_resources: list[str] = Field(default_factory=list)
+    intent_actions: list[str] = Field(default_factory=list)
+    required_permissions: list[str] = Field(default_factory=list)
+    missing_permissions: list[str] = Field(default_factory=list)
+    approval_status: str | None = None
+    approval_required: bool = False
+    is_delegated: bool = False
+    delegation_depth: int | None = None
+    max_depth: int | None = None
+    chain_valid: bool | None = None
+
 
 class DecisionAuditStore:
     """In-memory store for gateway authorization decisions."""

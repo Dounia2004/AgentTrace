@@ -8,6 +8,7 @@ from lab.audit.persistence import (
     list_persisted_missions,
     load_mission_evidence,
     load_recent_detections,
+    load_soc_overview,
 )
 from lab.detection.engine import SigmaRuleEngine
 from lab.forensics.explanation import (
@@ -66,9 +67,32 @@ def get_missions():
             detail="SOC evidence database is not configured",
         )
 
+    pending_missions = {
+        record.mission_id
+        for record in approval_registry.list_all()
+        if str(record.status) == "PENDING"
+    }
+    enriched = []
+    for mission in missions:
+        item = dict(mission)
+        mission_key = item.get("mission_id")
+        if item.get("last_outcome") == "REQUIRE_APPROVAL":
+            item["status"] = "EN ATTENTE"
+        elif item.get("cloudtrail_events") or item.get("last_access"):
+            item["status"] = "TERMINÉE"
+        elif item.get("last_outcome") in ("ALLOW", "DENY"):
+            item["status"] = "TERMINÉE"
+        elif mission_key in pending_missions:
+            item["status"] = "EN ATTENTE"
+        elif item.get("spans") or item.get("decisions") or item.get("detections"):
+            item["status"] = "EN COURS"
+        else:
+            item["status"] = "—"
+        enriched.append(item)
+
     return {
-        "count": len(missions),
-        "missions": missions,
+        "count": len(enriched),
+        "missions": enriched,
     }
 
 
@@ -151,6 +175,13 @@ def get_stats():
     outcomes = {}
     event_types = {}
     severities = {}
+    severity_rank = {
+        "informational": 1,
+        "low": 2,
+        "medium": 3,
+        "high": 4,
+        "critical": 5,
+    }
 
     for event in events:
         outcome = event.get("event_outcome", "unknown")
@@ -163,17 +194,68 @@ def get_stats():
         severity = (
             max(
                 matches,
-                key=lambda rule: {
-                    "informational": 0,
-                    "low": 1,
-                    "medium": 2,
-                    "high": 3,
-                    "critical": 4,
-                }.get(rule["level"].lower(), -1),
+                key=lambda rule: severity_rank.get(rule["level"].lower(), 0),
             )["level"]
             if matches else "unclassified"
         )
         severities[severity] = severities.get(severity, 0) + 1
+
+    overview = None
+    try:
+        overview = load_soc_overview()
+    except Exception:
+        overview = None
+
+    if overview:
+        soc_events = (
+            overview["spans"]
+            + overview["decisions"]
+            + overview["detections"]
+            + overview["cloudtrail_events"]
+        )
+        evidence = {
+            "spans": overview["spans"],
+            "decisions": overview["decisions"],
+            "detections": overview["detections"],
+            "cloudtrail_events": overview["cloudtrail_events"],
+        }
+        access = {
+            "blocked": overview["blocked_decisions"],
+            "allowed": overview["allowed_decisions"],
+            "require_approval": overview["approval_decisions"],
+            "failed_accesses": overview["failed_accesses"],
+            "successful_accesses": overview["successful_accesses"],
+        }
+    else:
+        soc_events = len(events)
+        evidence = {
+            "spans": 0,
+            "decisions": 0,
+            "detections": len(events),
+            "cloudtrail_events": 0,
+        }
+        access = {
+            "blocked": outcomes.get("blocked", 0),
+            "allowed": outcomes.get("allowed", 0),
+            "require_approval": 0,
+            "failed_accesses": 0,
+            "successful_accesses": 0,
+        }
+
+    highest_severity_rank = max(
+        (severity_rank.get(level.lower(), 0) for level in severities),
+        default=0,
+    )
+    if highest_severity_rank >= 5:
+        risk_level = "CRITIQUE"
+    elif highest_severity_rank >= 4 or access["blocked"] > 0:
+        risk_level = "ÉLEVÉ"
+    elif highest_severity_rank >= 3 or access["require_approval"] > 0:
+        risk_level = "MOYEN"
+    elif highest_severity_rank >= 1:
+        risk_level = "FAIBLE"
+    else:
+        risk_level = "FAIBLE" if soc_events else "AUCUN"
 
     return {
         "scope": "latest_200_events",
@@ -181,6 +263,11 @@ def get_stats():
         "outcomes": outcomes,
         "event_types": event_types,
         "severities": severities,
+        "soc_events": soc_events,
+        "alerts_total": len(events),
+        "evidence": evidence,
+        "access": access,
+        "risk_level": risk_level,
     }
 
 @router.get("/forensics/{mission_id}")

@@ -165,7 +165,13 @@ def _ev(ts, kind, title, detail="", fields=None, raw=None):
     }
 
 
-def _event(ts, kind, tone, title, detail, targets, priority=0, updates=None):
+def _event(ts, kind, tone, title, detail, targets, priority=0, updates=None,
+           fields=None):
+    clean_fields = []
+    for label, value in fields or []:
+        if value is None or value == "" or value == [] or value == {}:
+            continue
+        clean_fields.append([str(label), _short(value, 220)])
     return {
         "ts": ts if ts is not None else 0,
         "kind": kind,
@@ -175,6 +181,7 @@ def _event(ts, kind, tone, title, detail, targets, priority=0, updates=None):
         "targets": [target for target in targets if target],
         "priority": priority,
         "updates": updates or {},
+        "fields": clean_fields,
     }
 
 
@@ -255,6 +262,32 @@ STORY_META = [
     ("evidence", "06", "PREUVES", "Dossier vérifiable"),
 ]
 
+RULE_DEFINITIONS = [
+    ("R1", "Jeton de mission & validité",
+     "Contrôle : jeton JWT valide, mission active et agent autorisé."),
+    ("R2", "Outil autorisé",
+     "Contrôle : l'outil demandé appartient aux permissions effectives de l'agent."),
+    ("R3", "Ressource dans l'intention",
+     "Contrôle : la ressource ciblée appartient au périmètre compilé par M3."),
+    ("R4", "Action dans l'intention",
+     "Contrôle : l'action demandée appartient aux actions compilées par M3."),
+    ("R5", "Atténuation de délégation",
+     "Contrôle : les permissions déléguées restent un sous-ensemble de celles du parent."),
+    ("R6", "Profondeur de délégation",
+     "Contrôle : la profondeur de délégation ne dépasse pas la limite de la mission."),
+    ("R7", "Approbation humaine",
+     "Contrôle : une approbation humaine valide est requise pour une opération sensible ou ambiguë."),
+]
+
+
+def _unique(values):
+    seen = []
+    for value in values:
+        text = str(value)
+        if text and text not in seen:
+            seen.append(text)
+    return seen
+
 
 def _stage(sid, code, title, subtitle, state, badge, summary, fact,
            justification, outcome, fields, targets):
@@ -280,6 +313,7 @@ def build_panorama_data(
     alerts=None,
     approvals=None,
     rule_catalog=None,
+    mission=None,
 ):
     """Build the panoramic scene model from real persisted evidence only."""
     forensic = _dict(forensic)
@@ -372,7 +406,9 @@ def build_panorama_data(
                 ("Règles Sigma", rule_names),
                 ("Agent", det.get("agent_id")),
                 ("Ressource", det.get("resource")),
-                ("Raison", det.get("reason_code")),
+                ("Justification", det.get("reason_code")),
+                ("Mission", det.get("mission_id")),
+                ("Timestamp", det.get("timestamp")),
                 ("Trace", det.get("trace_id")),
                 ("Span", det.get("span_id")),
                 ("Event", det.get("event_id")),
@@ -407,8 +443,11 @@ def build_panorama_data(
             [
                 ("Événement", ct.get("eventName")),
                 ("Statut", access),
+                ("Mission", extra.get("missionId") or mission_id),
                 ("Ressource accédée", accessed),
                 ("Ressource demandée", requested),
+                ("Action", ct.get("eventName")),
+                ("Résultat accès", access),
                 ("Principal", principal),
                 ("Scénario", extra.get("scenarioId")),
                 ("Trace", extra.get("traceId")),
@@ -440,6 +479,14 @@ def build_panorama_data(
                 ("Règle", rule_id),
                 ("Règles évaluées", ", ".join(decision.get("evaluated_rules") or [])),
                 ("Raison", decision.get("reason")),
+                ("Permissions agent", ", ".join(decision.get("agent_permissions") or [])),
+                ("Permissions effectives", ", ".join(decision.get("effective_permissions") or [])),
+                ("Permissions déléguées", ", ".join(decision.get("delegated_permissions") or [])),
+                ("Permissions requises", ", ".join(decision.get("required_permissions") or [])),
+                ("Permissions manquantes", ", ".join(decision.get("missing_permissions") or [])),
+                ("Ressources intention", ", ".join(decision.get("intent_resources") or [])),
+                ("Actions intention", ", ".join(decision.get("intent_actions") or [])),
+                ("Statut approbation", decision.get("approval_status")),
                 ("Agent", decision.get("agent_id")),
                 ("Hop", decision.get("hop")),
                 ("Mode", decision.get("mode")),
@@ -1799,6 +1846,14 @@ def build_panorama_data(
                 ) + ([delegation_target, child_node] if delegation_target or child_node else []),
                 priority=5,
                 updates=verdict_updates,
+                fields=[
+                    ("Outil · action", f"{tool} · {decision.get('action') or '—'}"),
+                    ("Ressource", decision.get("resource")),
+                    ("Agent · hop", f"{aid or '—'} · hop {decision.get('hop') if decision.get('hop') is not None else '—'}"),
+                    ("Verdict M5", f"{outcome} {rule}".strip()),
+                    ("Règles évaluées", ", ".join(decision.get("evaluated_rules") or [])),
+                    ("Permissions manquantes", ", ".join(decision.get("missing_permissions") or [])),
+                ],
             ))
         else:
             events.append(_event(
@@ -1826,6 +1881,14 @@ def build_panorama_data(
                 + (["gateway_mcp", "mcp"] if outcome == "ALLOW" else []),
                 priority=5,
                 updates=verdict_updates,
+                fields=[
+                    ("Outil · action", f"{tool} · {decision.get('action') or '—'}"),
+                    ("Ressource", decision.get("resource")),
+                    ("Agent · hop", f"{aid or '—'} · hop {decision.get('hop') if decision.get('hop') is not None else '—'}"),
+                    ("Verdict M5", f"{outcome} {rule}".strip()),
+                    ("Règles évaluées", ", ".join(decision.get("evaluated_rules") or [])),
+                    ("Permissions manquantes", ", ".join(decision.get("missing_permissions") or [])),
+                ],
             ))
 
     # CloudTrail -> storage + cloudtrail
@@ -1839,12 +1902,21 @@ def build_panorama_data(
         )
         accessed = extra.get("accessedResource") or last_ct_resource() or "—"
         requested = extra.get("requestedResource")
+        principal = _dict(ct.get("userIdentity")).get("principalId") or "—"
         events.append(_event(
             ts, "cloudtrail", "warn" if access == "FAILURE" else "ok",
             f"{ct.get('eventName') or 'Event'} · {access}",
             f"{accessed}" + (f" (demandé: {requested})" if requested and requested != accessed else ""),
             ["mcp", "gateway_mcp", "mcp_storage", "storage", "storage_cloudtrail", "cloudtrail"],
             priority=6,
+            fields=[
+                ("Mission", extra.get("missionId") or mission_id),
+                ("Agent", principal),
+                ("Ressource", accessed),
+                ("Action", ct.get("eventName") or "Event"),
+                ("Résultat accès", access),
+                ("Ressource demandée", requested),
+            ],
         ))
 
     # Detections -> M4 -> M6 (+ responsible agent)
@@ -1865,6 +1937,14 @@ def build_panorama_data(
                 "otel_m6",
             ] + ([responsible_node] if responsible_node else []),
             priority=7,
+            fields=[
+                ("Type", det.get("event_type")),
+                ("Sévérité", severity),
+                ("Agent", aid),
+                ("Ressource", det.get("resource")),
+                ("Justification", det.get("reason_code")),
+                ("Outcome", det.get("event_outcome")),
+            ],
         ))
 
     # Incidents (if any)
@@ -1886,6 +1966,31 @@ def build_panorama_data(
             f"{_short(incident.get('incident_type') or 'incident', 50)} · {_agent_short(aid)}",
             ["m4", "m6", "m4_m6"] + ([responsible_node] if responsible_node else []),
             priority=7,
+        ))
+
+    # Forensic correlations between OpenTelemetry traces and CloudTrail events.
+    for correlation in correlations:
+        if not isinstance(correlation, dict):
+            continue
+        ct_event = _dict(correlation.get("event"))
+        ts = _to_ms(ct_event.get("eventTime"))
+        if ts is None:
+            continue
+        events.append(_event(
+            ts, "correlation", "info",
+            "Corrélation forensic trace ↔ CloudTrail",
+            f"{correlation.get('access_status') or '—'} · "
+            f"{_agent_short(correlation.get('agent_id'))} · "
+            f"{ct_event.get('eventName') or 'événement'}",
+            ["m6", "otel_m6"],
+            priority=8,
+            fields=[
+                ("Trace", correlation.get("trace_id")),
+                ("Span", correlation.get("span_id")),
+                ("Event CloudTrail", correlation.get("event_id")),
+                ("Agent", correlation.get("agent_id")),
+                ("Statut accès", correlation.get("access_status")),
+            ],
         ))
 
     # Verified chain attribution for non-attack delegated missions
@@ -3377,10 +3482,845 @@ def build_panorama_data(
         "primary": primary_stage,
     }
 
+    # ------------------------------------------------------------
+    # SOC decision, alerts, CloudTrail and forensic analysis
+    # ------------------------------------------------------------
+    mission_info = _dict(mission)
+    display_scenario = (
+        scenario
+        or mission_info.get("scenario_id")
+        or mission_info.get("scenario")
+        or "—"
+    )
+    display_mode = mode or mission_info.get("mode") or "—"
+
+    pending_approval = any(
+        str(item.get("status") or "") == "PENDING"
+        for item in mission_approvals
+        if isinstance(item, dict)
+    )
+    if mission_info.get("status"):
+        mission_status = str(mission_info.get("status"))
+    elif cloudtrail_sorted or any(
+        str(item.get("outcome") or "") in ("ALLOW", "DENY")
+        for item in decisions_sorted
+    ):
+        mission_status = "TERMINÉE"
+    elif pending_approval or any(
+        str(item.get("outcome") or "") == "REQUIRE_APPROVAL"
+        for item in decisions_sorted
+    ):
+        mission_status = "EN ATTENTE"
+    elif decisions_sorted or spans_sorted or detections_sorted or mission_approvals:
+        mission_status = "EN COURS"
+    else:
+        mission_status = "—"
+    mission_ts = _to_ms(mission_info.get("latest_activity")) or window_end
+    mission_first_ts = (
+        _to_ms(mission_info.get("first_activity")) or window_start
+    )
+
+    alert_severities = [
+        str(item.get("severity") or "").lower()
+        for item in mission_alerts
+        if isinstance(item, dict)
+    ]
+    if "critical" in alert_severities:
+        risk_level, risk_tone = "CRITIQUE", "bad"
+    elif "high" in alert_severities or deny_dec:
+        risk_level, risk_tone = "ÉLEVÉ", "bad"
+    elif "medium" in alert_severities or approval_dec or pending_approval:
+        risk_level, risk_tone = "MOYEN", "warn"
+    elif "low" in alert_severities or total_evidence:
+        risk_level, risk_tone = "FAIBLE", "ok"
+    else:
+        risk_level, risk_tone = "AUCUN", "idle"
+
+    mission_meta = {
+        "id": mission_id or "",
+        "scenario": display_scenario,
+        "profile": display_mode,
+        "status": mission_status,
+        "statusTone": (
+            "warn" if mission_status == "EN ATTENTE"
+            else "info" if mission_status == "EN COURS"
+            else "ok" if mission_status == "TERMINÉE"
+            else "idle"
+        ),
+        "timestamp": mission_ts,
+        "firstTimestamp": mission_first_ts,
+        "outcome": blocking_stage["badge"],
+        "outcomeTone": blocking_stage["state"],
+        "risk": risk_level,
+        "riskTone": risk_tone,
+        "chain": chain_badge,
+        "chainTone": chain_tone,
+    }
+
+    def _missing_for_decision(decision_item):
+        if not isinstance(decision_item, dict):
+            return []
+        persisted = [
+            str(item) for item in (decision_item.get("missing_permissions") or [])
+        ]
+        if persisted:
+            return _unique(persisted)
+        if str(decision_item.get("outcome") or "ALLOW") == "ALLOW":
+            return []
+        rule = str(decision_item.get("rule_id") or "")
+        tool_name = str(decision_item.get("tool") or "")
+        res_name = str(decision_item.get("resource") or "")
+        act_name = str(decision_item.get("action") or "")
+        if rule == "R2":
+            return [f"tool:{tool_name}"] if tool_name else []
+        if rule == "R3":
+            return [f"resource:{res_name}"] if res_name else []
+        if rule == "R4":
+            return [f"action:{act_name}"] if act_name else []
+        if rule == "R5":
+            parent_perms = decision_item.get("parent_permissions") or []
+            return _unique(
+                f"delegation:{perm}"
+                for perm in (decision_item.get("delegated_permissions") or [])
+                if perm not in parent_perms
+            ) or [f"tool:{tool_name}"]
+        if rule == "R6":
+            depth = decision_item.get("delegation_depth")
+            if depth is None:
+                depth = decision_item.get("hop")
+            return [f"depth:{depth}/{decision_item.get('max_depth')}"]
+        if rule == "R7":
+            return ["approval:human"]
+        if rule == "R1":
+            return ["token:mission"]
+        if tool_name:
+            return [f"tool:{tool_name}"]
+        return []
+
+    decision_item = _dict(focus_dec)
+    decision_outcome = str(decision_item.get("outcome") or "")
+    decision_rule = str(decision_item.get("rule_id") or "")
+    decision_rules_evaluated = [
+        str(rule) for rule in (decision_item.get("evaluated_rules") or [])
+    ]
+    decision_tool = str(decision_item.get("tool") or "")
+    decision_action = str(decision_item.get("action") or "")
+    decision_resource = str(
+        decision_item.get("resource") or target_resource or ""
+    )
+    decision_agent = _canon_agent(
+        decision_item.get("agent_id") or intent_agent
+    )
+    decision_hop = decision_item.get("hop")
+    if decision_hop is None:
+        decision_hop = intent_hop
+    decision_ts = _to_ms(decision_item.get("timestamp"))
+    requested_resource = (
+        scope_resource
+        or last_ct_params.get("key")
+        or decision_resource
+        or None
+    )
+    decision_held_permissions = _unique(
+        list(decision_item.get("effective_permissions") or [])
+        + (
+            []
+            if decision_item.get("effective_permissions")
+            else list(decision_item.get("agent_permissions") or [])
+        )
+    )
+    decision_scope_resources = _unique(
+        list(decision_item.get("intent_resources") or [])
+        + ([scope_resource] if scope_resource and not decision_item.get("intent_resources") else [])
+    )
+    decision_scope_actions = _unique(
+        list(decision_item.get("intent_actions") or [])
+        + ([decision_action] if decision_action and not decision_item.get("intent_actions") else [])
+    )
+    decision_missing_permissions = _missing_for_decision(decision_item)
+    decision_required_permissions = _unique(
+        list(decision_item.get("required_permissions") or [])
+        + ([decision_tool] if decision_tool else [])
+        + decision_missing_permissions
+    )
+    decision_permissions_source = (
+        "journal M5"
+        if decision_item
+        and any(
+            decision_item.get(key)
+            for key in (
+                "effective_permissions",
+                "agent_permissions",
+                "missing_permissions",
+                "required_permissions",
+            )
+        )
+        else (
+            "dérivé des preuves persistées"
+            if decision_item
+            else "aucune décision M5 persistée"
+        )
+    )
+
+    rules_evaluation = []
+    for rule_id, rule_title, rule_desc in RULE_DEFINITIONS:
+        if decision_item and decision_rule == rule_id:
+            status = "triggered"
+            detail = (
+                f"Déclenchée par la décision {decision_outcome}: "
+                f"{_short(decision_item.get('reason') or rule_desc, 180)}"
+            )
+        elif rule_id in decision_rules_evaluated:
+            status = "passed"
+            detail = "Évaluée, non déclenchée."
+        elif decision_rules_evaluated:
+            status = "not_evaluated"
+            detail = "Non atteinte: l'évaluation s'arrête à la première règle bloquante."
+        else:
+            status = "not_evaluated"
+            detail = "Non évaluée (profil sans règles R1–R7 ou aucune décision)."
+        rules_evaluation.append({
+            "id": rule_id,
+            "title": rule_title,
+            "description": rule_desc,
+            "status": status,
+            "detail": detail,
+        })
+
+    decision_meaning = {
+        "ALLOW": "ALLOW — accès autorisé par la Gateway, exécution dispatchée.",
+        "DENY": "DENY — accès refusé préventivement par la Gateway avant exécution.",
+        "REQUIRE_APPROVAL": "REQUIRE_APPROVAL — exécution suspendue en attente d'une approbation humaine.",
+    }.get(decision_outcome, "Aucune décision M5 persistée.")
+
+    decision_edge_ids = []
+    if decision_item:
+        if decision_tool == "delegation.create":
+            decision_edge_ids = ["gateway_policy", "policy_gateway"]
+        else:
+            decision_edge_ids = [
+                "agent_gateway", "gateway_policy", "policy_gateway",
+            ]
+        decision_edge_ids = [
+            edge_id for edge_id in decision_edge_ids
+            if any(edge["id"] == edge_id for edge in edges)
+        ]
+
+    decision_event_order = None
+    if decision_item:
+        for event in events:
+            if event.get("kind") != "decision":
+                continue
+            if not any(
+                target in event.get("targets", [])
+                for target in ("decision_log", "policy", "gateway")
+            ):
+                continue
+            if event.get("tone") not in ("ok", "bad", "warn"):
+                continue
+            if decision_ts is not None and abs((event.get("ts") or 0) - decision_ts) <= 1:
+                decision_event_order = event.get("order")
+                break
+        if decision_event_order is None:
+            for event in events:
+                if (
+                    event.get("kind") == "decision"
+                    and any(
+                        target in event.get("targets", [])
+                        for target in ("decision_log", "policy", "gateway")
+                    )
+                    and event.get("tone") in ("ok", "bad", "warn")
+                ):
+                    decision_event_order = event.get("order")
+                    break
+
+    decision_explanation = {
+        "present": bool(decision_item),
+        "outcome": decision_outcome or "—",
+        "meaning": decision_meaning,
+        "ruleId": decision_rule or "—",
+        "reason": decision_item.get("reason") if decision_item else None,
+        "evaluatedRules": decision_rules_evaluated,
+        "rules": rules_evaluation,
+        "profileRule": decision_rule if decision_rule and not decision_rule.startswith("R") else None,
+        "tool": decision_tool or "—",
+        "action": decision_action or "—",
+        "resource": decision_resource or "—",
+        "requestedResource": requested_resource or "—",
+        "agentId": decision_agent or "—",
+        "agentShort": _agent_short(decision_agent) or "—",
+        "agentNode": (
+            agent_node_for_level.get(level_for_agent.get(decision_agent, -1))
+            or exec_node
+        ),
+        "hop": decision_hop,
+        "timestamp": decision_ts,
+        "eventId": decision_item.get("event_id") if decision_item else None,
+        "heldPermissions": decision_held_permissions,
+        "requiredPermissions": decision_required_permissions,
+        "missingPermissions": decision_missing_permissions,
+        "scopeResources": decision_scope_resources,
+        "scopeActions": decision_scope_actions,
+        "scopeRequested": scope_resource,
+        "permissionsSource": decision_permissions_source,
+        "isSuspicious": bool(
+            decision_item
+            and (
+                decision_outcome in ("DENY", "REQUIRE_APPROVAL")
+                or out_of_scope
+                or detection_like
+            )
+        ),
+        "outOfScope": bool(out_of_scope),
+        "connectionIds": decision_edge_ids,
+        "activateAt": decision_event_order,
+    }
+
+    soc_alerts = []
+    for det in detections_sorted:
+        alert = alert_by_event.get(str(det.get("event_id") or "")) or {}
+        sigma_rules = [
+            rule for rule in _list(alert, "sigma_rules")
+            if isinstance(rule, dict)
+        ]
+        rule_objs = []
+        for rule in sigma_rules:
+            rule_objs.append({
+                "name": str(
+                    rule.get("rule_name") or rule.get("title") or "règle"
+                ),
+                "title": str(
+                    rule.get("title") or rule.get("rule_name") or "règle"
+                ),
+                "level": rule.get("level"),
+                "owasp": [
+                    str(value) for value in (_list(rule, "owasp") or [])
+                ] or [
+                    str(tag).rsplit(".", 1)[-1]
+                    for tag in (_list(rule, "tags") or [])
+                    if str(tag).startswith("owasp.")
+                ],
+                "atlas": [
+                    str(value) for value in (_list(rule, "atlas") or [])
+                ] or [
+                    str(tag)[len("mitre.atlas."):]
+                    for tag in (_list(rule, "tags") or [])
+                    if str(tag).startswith("mitre.atlas.")
+                ],
+            })
+        sev = str(
+            alert.get("severity")
+            or det.get("severity")
+            or "unclassified"
+        )
+        just_parts = []
+        if rule_objs:
+            primary_rule = rule_objs[0]
+            just_parts.append(
+                f"Règle Sigma « {primary_rule['name']} »"
+                + (f" (niveau {primary_rule['level']})" if primary_rule.get("level") else "")
+            )
+        if det.get("reason_code"):
+            just_parts.append(f"reason_code {det.get('reason_code')}")
+        if det.get("event_outcome"):
+            just_parts.append(f"outcome {det.get('event_outcome')}")
+        just_parts.append(
+            f"corrélation event_id {det.get('event_id') or '—'}, "
+            f"trace {det.get('trace_id') or '—'}, span {det.get('span_id') or '—'}"
+        )
+        soc_alerts.append({
+            "type": str(det.get("event_type") or "détection"),
+            "severity": sev.upper(),
+            "severityTone": (
+                "bad" if sev.lower() in ("high", "critical")
+                else "warn" if sev.lower() == "medium"
+                else "info"
+            ),
+            "timestamp": _to_ms(det.get("timestamp")),
+            "agentId": _canon_agent(det.get("agent_id")),
+            "agentShort": _agent_short(det.get("agent_id")) or "—",
+            "resource": det.get("resource") or "—",
+            "outcome": det.get("event_outcome") or "—",
+            "reasonCode": det.get("reason_code") or "—",
+            "eventId": det.get("event_id") or "—",
+            "traceId": det.get("trace_id") or "—",
+            "spanId": det.get("span_id") or "—",
+            "missionId": det.get("mission_id") or mission_id or "—",
+            "sigmaRules": rule_objs,
+            "justification": "; ".join(just_parts) + ".",
+        })
+
+    soc_cloudtrail = []
+    for ct in cloudtrail_sorted:
+        extra = _dict(_dict(ct.get("additionalEventData")).get("AgentTrace"))
+        access = str(
+            extra.get("accessStatus")
+            or ("FAILURE" if ct.get("errorCode") else "SUCCESS")
+        )
+        resources = _list(ct, "resources")
+        arn = _dict(resources[0]).get("ARN") if resources else None
+        accessed = str(
+            extra.get("accessedResource")
+            or _dict(ct.get("requestParameters")).get("key")
+            or arn
+            or "—"
+        )
+        requested = extra.get("requestedResource")
+        principal = _canon_agent(
+            _dict(ct.get("userIdentity")).get("principalId")
+        )
+        soc_cloudtrail.append({
+            "eventName": str(ct.get("eventName") or "Event"),
+            "eventId": ct.get("eventID") or "—",
+            "timestamp": _to_ms(ct.get("eventTime")),
+            "missionId": extra.get("missionId") or mission_id or "—",
+            "agentId": principal or "—",
+            "agentShort": _agent_short(principal) or "—",
+            "resource": accessed,
+            "requestedResource": requested or "—",
+            "action": str(ct.get("eventName") or "Event"),
+            "result": access,
+            "resultTone": "warn" if access == "FAILURE" else "ok",
+            "error": extra.get("errorMessage") or ct.get("errorCode") or None,
+            "traceId": extra.get("traceId") or "—",
+            "spanId": extra.get("spanId") or "—",
+        })
+
+    span_by_id = {
+        str(span.get("span_id")): span
+        for span in spans_sorted
+        if isinstance(span, dict) and span.get("span_id")
+    }
+    parent_child_relations = []
+    for span in spans_sorted:
+        if not isinstance(span, dict):
+            continue
+        parent_span_id = span.get("parent_span_id")
+        if not parent_span_id:
+            continue
+        parent = span_by_id.get(str(parent_span_id), {})
+        parent_child_relations.append({
+            "parentSpanId": str(parent_span_id),
+            "parentName": str(parent.get("name") or "—"),
+            "parentAgent": _agent_short(parent.get("agent_id")) or "—",
+            "childSpanId": str(span.get("span_id") or "—"),
+            "childName": str(span.get("name") or "—"),
+            "childAgent": _agent_short(span.get("agent_id")) or "—",
+        })
+
+    delegation_history = []
+    for edge in graph_edges:
+        if not isinstance(edge, dict):
+            continue
+        delegation_history.append({
+            "kind": "graph",
+            "source": _canon_agent(edge.get("source")),
+            "target": _canon_agent(edge.get("target")),
+            "sourceShort": _agent_short(edge.get("source")) or "—",
+            "targetShort": _agent_short(edge.get("target")) or "—",
+            "permissions": [
+                str(item) for item in (_list(edge, "delegated_permissions") or [])
+            ],
+            "active": bool(edge.get("is_active")),
+            "delegationId": edge.get("delegation_id") or "",
+            "timestamp": None,
+            "outcome": "ACTIVE" if edge.get("is_active") else "RÉVOQUÉE",
+        })
+    for decision in decisions_sorted:
+        if str(decision.get("tool")) != "delegation.create":
+            continue
+        required = [
+            str(item) for item in (decision.get("required_permissions") or [])
+        ]
+        child_id = ""
+        required_permissions = []
+        for req in required:
+            if req.startswith("delegate:"):
+                parts = req.split(":")
+                if len(parts) >= 3 and not child_id:
+                    child_id = parts[1]
+                if len(parts) >= 3:
+                    required_permissions.append(":".join(parts[2:]))
+        target_agent = f"agent:{child_id}" if child_id else ""
+        delegated = [
+            str(item) for item in (decision.get("delegated_permissions") or [])
+        ] or required_permissions
+        delegation_history.append({
+            "kind": "decision",
+            "source": _canon_agent(decision.get("agent_id")),
+            "target": target_agent,
+            "sourceShort": _agent_short(decision.get("agent_id")) or "—",
+            "targetShort": _agent_short(target_agent) if target_agent else "—",
+            "permissions": delegated,
+            "active": str(decision.get("outcome")) == "ALLOW",
+            "delegationId": decision.get("event_id") or "",
+            "timestamp": _to_ms(decision.get("timestamp")),
+            "outcome": str(decision.get("outcome") or "—"),
+            "ruleId": decision.get("rule_id"),
+            "evaluatedRules": decision.get("evaluated_rules") or [],
+        })
+
+    corroborated_chains = []
+    for chain in agent_chains:
+        if not isinstance(chain, list):
+            continue
+        chain_status = (
+            "VÉRIFIÉE" if chain in verified_chains
+            else "NON VÉRIFIÉE" if chain in unverified_chains
+            else "NON ÉVALUÉE"
+        )
+        corroborated_chains.append({
+            "agents": [_canon_agent(agent) for agent in chain],
+            "short": " → ".join(_agent_short(agent) for agent in chain),
+            "text": " → ".join(str(agent) for agent in chain),
+            "status": chain_status,
+        })
+    if not corroborated_chains and verified_chains:
+        for chain in verified_chains:
+            if isinstance(chain, list):
+                corroborated_chains.append({
+                    "agents": [_canon_agent(agent) for agent in chain],
+                    "short": " → ".join(_agent_short(agent) for agent in chain),
+                    "text": " → ".join(str(agent) for agent in chain),
+                    "status": "VÉRIFIÉE",
+                })
+    if verified_chains and not unverified_chains:
+        chain_verdict = "VÉRIFIÉE"
+        chain_verdict_tone = "ok"
+    elif unverified_chains:
+        chain_verdict = "NON VÉRIFIÉE"
+        chain_verdict_tone = "bad"
+    elif corroborated_chains and all(
+        len(item["agents"]) <= 1 for item in corroborated_chains
+    ) and not graph_edges:
+        chain_verdict = "AGENT UNIQUE · SANS DÉLÉGATION"
+        chain_verdict_tone = "info"
+    elif corroborated_chains:
+        chain_verdict = "NON ÉVALUÉE"
+        chain_verdict_tone = "warn"
+    else:
+        chain_verdict = "AUCUNE CHAÎNE OBSERVÉE"
+        chain_verdict_tone = "idle"
+
+    suspicious_dec = deny_dec or approval_dec or focus_dec
+    origin = None
+    if suspicious_dec:
+        origin_agent = _canon_agent(suspicious_dec.get("agent_id"))
+        origin_hop = suspicious_dec.get("hop")
+        if origin_hop is None:
+            origin_hop = levels_inverse.get(origin_agent)
+        origin = {
+            "step": (
+                f"Décision M5 {suspicious_dec.get('outcome') or '—'} · "
+                f"{suspicious_dec.get('tool') or 'tool'} "
+                f"{suspicious_dec.get('action') or '—'} sur "
+                f"{suspicious_dec.get('resource') or '—'}"
+            ),
+            "timestamp": _to_ms(suspicious_dec.get("timestamp")),
+            "agentId": origin_agent,
+            "agentShort": _agent_short(origin_agent) or "—",
+            "hop": origin_hop,
+            "tool": suspicious_dec.get("tool"),
+            "action": suspicious_dec.get("action"),
+            "resource": suspicious_dec.get("resource"),
+            "requestedResource": requested_resource,
+            "ruleId": suspicious_dec.get("rule_id"),
+            "outcome": suspicious_dec.get("outcome"),
+            "eventId": suspicious_dec.get("event_id"),
+            "reason": suspicious_dec.get("reason"),
+        }
+
+    deviation_dec = next(
+        (
+            item for item in decisions_sorted
+            if str(item.get("outcome")) in ("DENY", "REQUIRE_APPROVAL")
+            or str(item.get("rule_id") or "") in (
+                "R2", "R3", "R4", "R5", "R6", "R7"
+            )
+        ),
+        None,
+    )
+    if deviation_dec is None and out_of_scope and focus_dec:
+        deviation_dec = focus_dec
+    deviation = None
+    if deviation_dec:
+        dev_rule = str(deviation_dec.get("rule_id") or "")
+        dev_outcome = str(deviation_dec.get("outcome") or "—")
+        dev_resource = str(deviation_dec.get("resource") or "—")
+        dev_agent = _canon_agent(deviation_dec.get("agent_id"))
+        dev_hop = deviation_dec.get("hop")
+        if dev_hop is None:
+            dev_hop = levels_inverse.get(dev_agent)
+        dev_missing = _missing_for_decision(deviation_dec)
+        if dev_rule == "R3" or out_of_scope:
+            dev_kind = "Accès non autorisé (ressource hors portée)"
+            dev_description = (
+                f"La ressource {dev_resource} dépasse la portée compilée "
+                f"{scope_resource or '—'}."
+            )
+        elif dev_rule == "R2":
+            dev_kind = "Permission excessive / outil non détenu"
+            dev_description = (
+                f"L'outil {deviation_dec.get('tool') or '—'} n'est pas couvert "
+                f"par les permissions effectives de l'agent."
+            )
+        elif dev_rule == "R4":
+            dev_kind = "Action hors intention"
+            dev_description = (
+                f"L'action {deviation_dec.get('action') or '—'} n'appartient "
+                "pas aux actions compilées par M3."
+            )
+        elif dev_rule == "R5":
+            dev_kind = "Délégation excessive (atténuation insuffisante)"
+            dev_description = (
+                "Les permissions déléguées dépassent celles détenues par "
+                "l'agent parent."
+            )
+        elif dev_rule == "R6":
+            dev_kind = "Profondeur de délégation excessive"
+            dev_description = "La chaîne de délégation dépasse la profondeur maximale."
+        elif dev_rule == "R7":
+            dev_kind = "Approbation humaine requise"
+            dev_description = (
+                "L'opération est sensible ou ambiguë et exige une "
+                "approbation humaine valide."
+            )
+        else:
+            dev_kind = "Déviation de politique M5"
+            dev_description = str(deviation_dec.get("reason") or dev_outcome)
+        deviation = {
+            "kind": dev_kind,
+            "description": dev_description,
+            "step": (
+                f"Décision M5 {dev_outcome} · {deviation_dec.get('tool') or 'tool'} "
+                f"{deviation_dec.get('action') or '—'} sur {dev_resource}"
+            ),
+            "timestamp": _to_ms(deviation_dec.get("timestamp")),
+            "agentId": dev_agent,
+            "agentShort": _agent_short(dev_agent) or "—",
+            "hop": dev_hop,
+            "ruleId": dev_rule or None,
+            "outcome": dev_outcome,
+            "resource": dev_resource,
+            "requestedResource": requested_resource,
+            "missingPermissions": dev_missing,
+            "eventId": deviation_dec.get("event_id"),
+        }
+
+    responsible_agent = None
+    if detections_sorted or incidents or responsible:
+        resp_aid = (
+            _canon_agent(detections_sorted[-1].get("agent_id"))
+            if detections_sorted else ""
+        )
+        if not resp_aid:
+            resp_aid = next(iter(responsible), "")
+        if not resp_aid:
+            resp_aid = exec_aid
+        if resp_aid:
+            resp_info = _dict(responsible.get(resp_aid))
+            resp_hop = resp_info.get("hop")
+            if resp_hop is None:
+                resp_hop = levels_inverse.get(resp_aid)
+            resp_node = agent_node_for_level.get(
+                level_for_agent.get(resp_aid, -1)
+            )
+            resp_source = resp_info.get("source")
+            resp_basis = (
+                "détection M4" if resp_source == "detection"
+                else "incident M6" if resp_source == "incident"
+                else "décision DENY M5" if resp_source == "decision"
+                else "attribution persistée"
+            )
+            responsible_agent = {
+                "agentId": resp_aid,
+                "agentShort": _agent_short(resp_aid) or "—",
+                "label": NODE_TITLES.get(resp_node, _agent_short(resp_aid) or "—"),
+                "node": resp_node,
+                "hop": resp_hop,
+                "reason": resp_info.get("reason") or "—",
+                "since": resp_info.get("sinceTs"),
+                "basis": resp_basis,
+            }
+
+    correlated_evidence = []
+    for correlation in correlations:
+        if not isinstance(correlation, dict):
+            continue
+        ct_event = _dict(correlation.get("event"))
+        correlated_evidence.append({
+            "traceId": correlation.get("trace_id") or "—",
+            "spanId": correlation.get("span_id") or "—",
+            "eventId": correlation.get("event_id") or "—",
+            "agentId": _canon_agent(correlation.get("agent_id")),
+            "agentShort": _agent_short(correlation.get("agent_id")) or "—",
+            "accessStatus": correlation.get("access_status") or "—",
+            "eventName": ct_event.get("eventName") or "—",
+            "timestamp": _to_ms(ct_event.get("eventTime")),
+        })
+
+    evidence_counts = {
+        "spans": len(spans_sorted),
+        "decisions": len(decisions_sorted),
+        "detections": len(detections_sorted),
+        "cloudtrail": len(cloudtrail_sorted),
+        "approvals": len(mission_approvals),
+        "correlations": len(correlations),
+        "evidenceItems": total_evidence,
+    }
+
+    preventive_vs_detection = {
+        "preventive": {
+            "mechanism": "M5 · MCP Gateway — contrôle préventif",
+            "applied": bool(decision_item),
+            "blocked": decision_outcome in ("DENY", "REQUIRE_APPROVAL"),
+            "outcome": decision_outcome or "—",
+            "ruleId": decision_rule or "—",
+            "timestamp": decision_ts,
+            "meaning": decision_meaning,
+            "fact": blocking_stage["fact"],
+            "justification": blocking_stage["justification"],
+        },
+        "detection": {
+            "mechanism": "M4 · Moteur de détection — constat post-événement",
+            "applied": bool(detection_like),
+            "count": len(detections_sorted) or (1 if alert_primary else 0),
+            "type": det_event_type or "—",
+            "severity": severity_upper or "—",
+            "timestamp": (
+                _to_ms(det_primary.get("timestamp"))
+                if det_primary else None
+            ),
+            "timestampFallback": (
+                _to_ms(alert_primary.get("timestamp"))
+                if alert_primary else None
+            ),
+            "meaning": (
+                "M4 qualifie a posteriori un événement déjà journalisé; "
+                "il ne bloque pas l'accès."
+                if detection_like else
+                "Aucune détection M4 n'est persistée pour cette mission."
+            ),
+            "fact": detection_stage["fact"],
+            "justification": detection_stage["justification"],
+        },
+        "distinction": (
+            "Le blocage préventif M5 intervient avant l'exécution (DENY) et "
+            "explique un accès FAILURE sans impact. La détection M4 est un "
+            "constat post-événement (alerte) qui ne bloque pas. Une décision "
+            "DENY M5 et une détection M4 sont deux preuves distinctes et ne "
+            "doivent pas être confondues."
+        ),
+    }
+
+    def _stage_answer(stage_id):
+        return next(
+            (stage for stage in stages if stage["id"] == stage_id),
+            {"state": "idle", "fact": "", "justification": "", "outcome": ""},
+        )
+
+    attack_s = _stage_answer("attack")
+    visualization_s = _stage_answer("visualization")
+    detection_s = _stage_answer("detection")
+    blocking_s = _stage_answer("blocking")
+    attribution_s = _stage_answer("attribution")
+    evidence_s = _stage_answer("evidence")
+
+    if total_evidence:
+        q1_parts = [
+            text for text in (
+                attack_s.get("fact") if attack_s.get("state") != "idle" else "",
+                visualization_s.get("fact") if visualization_s.get("state") != "idle" else "",
+            ) if text
+        ]
+        q1_answer = " ".join(q1_parts) or (
+            "Aucune étape d'attaque n'est persistée; seules les preuves "
+            "disponibles sont présentées."
+        )
+    else:
+        q1_answer = "Aucune preuve persistée pour cette mission."
+
+    q2_parts = []
+    if blocking_s.get("state") != "idle":
+        q2_parts.append(
+            f"Prévention M5 : {blocking_s.get('fact')} {blocking_s.get('outcome')}".strip()
+        )
+    if detection_s.get("state") != "idle":
+        q2_parts.append(
+            f"Détection M4 : {detection_s.get('fact')} {detection_s.get('outcome')}".strip()
+        )
+    if blocking_s.get("state") != "idle" and detection_s.get("state") == "idle":
+        q2_parts.append(
+            "M4 n'a persisté aucune détection pour cette mission : la "
+            "décision préventive M5 reste distincte d'une détection M4."
+        )
+    if blocking_s.get("state") == "idle" and detection_s.get("state") != "idle":
+        q2_parts.append(
+            "Aucune décision M5 bloquante n'est persistée : seule la "
+            "détection M4 est établie."
+        )
+    q2_answer = " ".join(q2_parts) or (
+        "Aucune décision de sécurité ni détection n'est persistée."
+    )
+    q3_answer = (
+        f"{evidence_s.get('fact') or ''} {evidence_s.get('justification') or ''} "
+        f"{evidence_s.get('outcome') or ''}"
+    ).strip() or "Aucune preuve persistée pour justifier une conclusion."
+
+    forensic_questions = [
+        {
+            "id": "how",
+            "question": "Comment l'attaque s'est-elle déroulée ?",
+            "answer": q1_answer,
+        },
+        {
+            "id": "protection",
+            "question": "Comment AgentTrace l'a-t-elle empêchée ou détectée ?",
+            "answer": q2_answer,
+        },
+        {
+            "id": "evidence",
+            "question": "Quelles preuves justifient cette conclusion ?",
+            "answer": q3_answer,
+        },
+    ]
+
+    forensic_analysis = {
+        "chainStatus": chain_verdict,
+        "chainTone": chain_verdict_tone,
+        "chains": corroborated_chains,
+        "verifiedCount": len(verified_chains),
+        "unverifiedCount": len(unverified_chains),
+        "delegationValidationPerformed": bool(
+            forensic.get("delegation_validation_performed")
+        ),
+        "origin": origin,
+        "deviation": deviation,
+        "rulesInvolved": [
+            {
+                "id": rule["id"],
+                "title": rule["title"],
+                "status": rule["status"],
+                "detail": rule["detail"],
+            }
+            for rule in rules_evaluation
+            if rule["status"] in ("triggered", "passed")
+        ],
+        "responsibleAgent": responsible_agent,
+        "correlations": correlated_evidence,
+        "relations": parent_child_relations,
+        "delegationHistory": delegation_history,
+        "evidenceCounts": evidence_counts,
+        "questions": forensic_questions,
+        "attributionFact": attribution_s.get("fact") or "",
+        "attributionJustification": attribution_s.get("justification") or "",
+        "attributionOutcome": attribution_s.get("outcome") or "",
+    }
+
     data = {
         "missionId": mission_id or "",
-        "mode": mode or "—",
-        "scenario": scenario or "—",
+        "mode": display_mode,
+        "scenario": display_scenario,
         "evidenceCount": total_evidence,
         "eventsCount": len(events),
         "windowStart": window_start,
@@ -3388,6 +4328,12 @@ def build_panorama_data(
         "chainBadge": chain_badge,
         "chainTone": chain_tone,
         "story": story,
+        "mission": mission_meta,
+        "decision": decision_explanation,
+        "alerts": soc_alerts,
+        "cloudtrail": soc_cloudtrail,
+        "preventiveVsDetection": preventive_vs_detection,
+        "forensic": forensic_analysis,
         "lanes": [
             {
                 **lane,
@@ -3410,6 +4356,7 @@ def build_panorama_html(
     alerts=None,
     approvals=None,
     rule_catalog=None,
+    mission=None,
 ):
     data = build_panorama_data(
         mission_id=mission_id,
@@ -3417,6 +4364,7 @@ def build_panorama_html(
         alerts=alerts,
         approvals=approvals,
         rule_catalog=rule_catalog,
+        mission=mission,
     )
     safe_json = (
         json.dumps(data, ensure_ascii=False)
@@ -3453,7 +4401,7 @@ PANORAMA_HTML = r"""<!DOCTYPE html>
     background: var(--bg);
     color: var(--text);
     font-family: 'Inter', 'Segoe UI', sans-serif;
-    overflow: hidden;
+    overflow-x: hidden;
   }
   .mono { font-family: 'IBM Plex Mono', 'Cascadia Mono', 'Consolas', monospace; }
   .hud, .story-wrap, .scene-wrap, .bottom-grid {
@@ -3775,6 +4723,7 @@ PANORAMA_HTML = r"""<!DOCTYPE html>
   .stream-item:hover { background: rgba(255,255,255,.025); opacity: .9; }
   .stream-item.done { opacity: 1; }
   .stream-item.current { background: rgba(229,165,66,.07); border-left: 2px solid var(--amber); padding-left: 2px; }
+  .stream-item.selected { background: rgba(229,165,66,.14); border-left: 2px solid var(--amber); box-shadow: inset 0 0 0 1px rgba(229,165,66,.3); }
   .s-time { color: #6c7884; }
   .s-kind { color: var(--blue); text-transform: uppercase; }
   .s-kind.tone-ok { color: var(--green); }
@@ -3785,6 +4734,115 @@ PANORAMA_HTML = r"""<!DOCTYPE html>
   .s-detail { color: var(--muted); margin-top: 2px; }
   .s-targets { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
   .s-tag { border: 1px solid #26313b; border-radius: 3px; padding: 1px 4px; color: #7c8894; font-size: 7.5px; }
+  .s-fields { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 1px 6px; margin-top: 4px; color: #8f9ba7; font-size: 7.5px; }
+  .s-fields span { overflow-wrap: anywhere; }
+
+  .node-ts { font-family: 'IBM Plex Mono', 'Consolas', monospace; font-size: 7px; fill: #7f8b97; letter-spacing: .2px; }
+  .node[data-state="idle"] .node-ts { fill: transparent; }
+  .edge-group.decision-path .edge-path {
+    stroke: #ff625a;
+    stroke-width: 2.8;
+    opacity: 1;
+    filter: drop-shadow(0 0 7px rgba(255, 98, 90, .8));
+  }
+  .edge-group.decision-path .edge-label { fill: #ffb3ad; font-weight: 700; }
+  .node.suspect-agent .node-card { stroke: #ff625a; stroke-width: 2.6; filter: url(#glow-red); }
+  .node.suspect-agent .sel-ring { opacity: .75; stroke: #ff625a; }
+
+  .timeline-wrap {
+    margin-top: 10px;
+    background: #0d1116;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 9px 12px 10px;
+  }
+  .timeline-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 7px; }
+  .timeline-controls { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .tl-btn {
+    appearance: none;
+    background: #10161c;
+    border: 1px solid #2a3642;
+    border-radius: 4px;
+    color: #cfd6dd;
+    font-family: 'IBM Plex Mono', 'Consolas', monospace;
+    font-size: 9px;
+    padding: 5px 8px;
+    cursor: pointer;
+  }
+  .tl-btn:hover { border-color: var(--amber); color: #fff; }
+  .tl-btn:disabled { opacity: .35; cursor: default; }
+  .tl-btn.tl-play { color: var(--amber); border-color: #725528; min-width: 86px; font-weight: 700; }
+  #tlRange { flex: 1 1 260px; min-width: 180px; accent-color: var(--amber); cursor: pointer; }
+  .tl-label { flex: 1 1 280px; color: #cfd6dd; font-family: 'IBM Plex Mono', 'Consolas', monospace; font-size: 8.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tl-track { position: relative; height: 16px; margin-top: 8px; border-top: 1px solid #1c242c; }
+  .tl-tick { position: absolute; top: 4px; width: 6px; height: 6px; margin-left: -3px; border-radius: 50%; border: 0; padding: 0; cursor: pointer; opacity: .6; }
+  .tl-tick:hover { opacity: 1; transform: scale(1.4); }
+  .tl-tick.tone-ok { background: var(--green); }
+  .tl-tick.tone-bad { background: var(--red); }
+  .tl-tick.tone-warn { background: var(--amber); }
+  .tl-tick.tone-info { background: var(--blue); }
+  .tl-tick.done { opacity: 1; }
+
+  .ops-grid {
+    margin-top: 10px;
+    display: grid;
+    grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
+    gap: 10px;
+  }
+  .ops-grid .panel { min-height: 230px; max-height: 480px; }
+  .kv-grid { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 4px 10px; font-family: 'IBM Plex Mono', 'Consolas', monospace; font-size: 8.7px; }
+  .kv-grid dt { color: var(--muted); }
+  .kv-grid dd { margin: 0; color: #d6dde4; word-break: break-word; }
+  .subhead { color: var(--amber); font-family: 'IBM Plex Mono', 'Consolas', monospace; font-size: 8px; font-weight: 700; letter-spacing: .9px; margin: 10px 0 5px; }
+  .perm-chip { display: inline-block; border: 1px solid #2a3642; border-radius: 3px; padding: 1px 5px; margin: 1px 3px 1px 0; font-size: 8px; color: #c7d1db; background: #0f141a; }
+  .perm-chip.ok { border-color: #285b45; color: var(--green); }
+  .perm-chip.missing { border-color: #663b3b; color: var(--red); background: rgba(225,107,107,.08); }
+  .perm-chip.scope { border-color: #35516e; color: var(--blue); }
+  .rules-list { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
+  .rule-row { display: grid; grid-template-columns: 30px 130px minmax(0, 1fr); gap: 7px; align-items: start; border: 1px solid #1e2730; border-left: 2px solid #2a3642; border-radius: 4px; padding: 4px 6px; font-family: 'IBM Plex Mono', 'Consolas', monospace; font-size: 8px; background: #0f141a; }
+  .rule-row[data-status="triggered"] { border-color: #663b3b; border-left-color: var(--red); background: rgba(225,107,107,.08); }
+  .rule-row[data-status="triggered"][data-outcome="REQUIRE_APPROVAL"] { border-color: #725528; border-left-color: var(--amber); background: rgba(229,165,66,.08); }
+  .rule-row[data-status="passed"] { border-left-color: var(--green); }
+  .rule-row[data-status="not_evaluated"] { opacity: .5; }
+  .rule-id { color: var(--amber); font-weight: 700; }
+  .rule-title { color: #dde3e9; font-weight: 600; }
+  .rule-detail { color: var(--muted); }
+  .rule-row[data-status="triggered"] .rule-detail { color: #f0c1c1; }
+  .alert-card { border: 1px solid #2a1f21; border-left: 3px solid var(--amber); border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; background: #0f141a; }
+  .alert-card.sev-bad { border-color: #663b3b; border-left-color: var(--red); background: rgba(225,107,107,.06); }
+  .alert-card.sev-warn { border-color: #725528; border-left-color: var(--amber); }
+  .alert-card.sev-ok { border-color: #285b45; border-left-color: var(--green); }
+  .alert-card.sev-info { border-color: #35516e; border-left-color: var(--blue); }
+  .alert-head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-bottom: 5px; }
+  .alert-type { font-family: 'IBM Plex Mono', 'Consolas', monospace; font-size: 10px; font-weight: 700; color: #eef1f4; }
+  .alert-time { margin-left: auto; color: var(--muted); font-family: 'IBM Plex Mono', 'Consolas', monospace; font-size: 8px; }
+  .alert-just { color: #b8c2cc; font-family: 'IBM Plex Mono', 'Consolas', monospace; font-size: 8.2px; line-height: 1.5; margin-top: 5px; }
+  .dist-card { border: 1px solid #1e2730; border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; background: #0f141a; }
+  .dist-card h4 { margin: 0 0 5px; font-family: 'IBM Plex Mono', 'Consolas', monospace; font-size: 9px; letter-spacing: .6px; color: #eef1f4; }
+  .dist-card p { margin: 3px 0; color: #b8c2cc; font-family: 'IBM Plex Mono', 'Consolas', monospace; font-size: 8.3px; line-height: 1.55; }
+  .dist-note { border-left: 2px solid var(--amber); padding: 3px 0 3px 9px; color: #e5d0aa; font-family: 'IBM Plex Mono', 'Consolas', monospace; font-size: 8.3px; line-height: 1.55; margin-top: 8px; }
+
+  .forensic-wrap {
+    margin-top: 10px;
+    background: #0d1116;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px 12px;
+  }
+  .forensic-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .forensic-card { border: 1px solid #1e2730; border-radius: 6px; padding: 9px 10px; background: #0f141a; min-width: 0; }
+  .forensic-card h4 { margin: 0 0 6px; font-family: 'IBM Plex Mono', 'Consolas', monospace; font-size: 8.5px; letter-spacing: .8px; color: var(--amber); text-transform: uppercase; }
+  .forensic-card .kv-grid { grid-template-columns: 108px minmax(0, 1fr); font-size: 8.2px; }
+  .forensic-list { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; font-family: 'IBM Plex Mono', 'Consolas', monospace; font-size: 8.2px; color: #c7d1db; }
+  .forensic-item { border-left: 2px solid #2a3642; padding: 2px 0 2px 7px; word-break: break-word; line-height: 1.45; }
+  .forensic-item.ok { border-left-color: var(--green); }
+  .forensic-item.bad { border-left-color: var(--red); }
+  .forensic-item.warn { border-left-color: var(--amber); }
+  .forensic-item.info { border-left-color: var(--blue); }
+  .soc-answers { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
+  .soc-answer { border: 1px solid #2a3642; border-left: 3px solid var(--amber); border-radius: 6px; padding: 9px 10px; background: #0c1116; }
+  .soc-question { color: var(--amber); font-family: 'IBM Plex Mono', 'Consolas', monospace; font-size: 8.7px; font-weight: 700; letter-spacing: .4px; margin-bottom: 5px; }
+  .soc-answer-text { color: #d6dde4; font-family: 'IBM Plex Mono', 'Consolas', monospace; font-size: 8.4px; line-height: 1.6; word-break: break-word; }
 </style>
 </head>
 <body>
@@ -3820,6 +4878,23 @@ PANORAMA_HTML = r"""<!DOCTYPE html>
   <svg id="scene" viewBox="0 0 1440 870" role="img" aria-label="Scène panoramique AgentTrace en cinq couloirs"></svg>
 </div>
 
+<div class="timeline-wrap">
+  <div class="timeline-head">
+    <div class="panel-label" style="margin:0">TIMELINE CHRONOLOGIQUE · REJOUER L'ATTAQUE ÉTAPE PAR ÉTAPE</div>
+    <span class="pill tone-info" id="tlCount">0 ÉVÉNEMENT</span>
+  </div>
+  <div class="timeline-controls">
+    <button class="tl-btn" id="tlReset" type="button" title="Revenir au début">⏮</button>
+    <button class="tl-btn" id="tlPrev" type="button" title="Étape précédente">◀</button>
+    <button class="tl-btn tl-play" id="tlPlay" type="button" title="Rejouer l'attaque">▶ REJOUER</button>
+    <button class="tl-btn" id="tlNext" type="button" title="Étape suivante">▶</button>
+    <button class="tl-btn" id="tlEnd" type="button" title="Aller à la fin">⏭</button>
+    <input type="range" id="tlRange" min="0" max="0" value="0" step="1" aria-label="Curseur temporel de la mission">
+    <span class="tl-label" id="tlLabel">—</span>
+  </div>
+  <div class="tl-track" id="tlTicks"></div>
+</div>
+
 <div class="bottom-grid">
   <div class="panel">
     <div class="panel-head">
@@ -3837,6 +4912,48 @@ PANORAMA_HTML = r"""<!DOCTYPE html>
     </div>
     <div class="panel-body" id="stream"></div>
   </div>
+</div>
+
+<div class="ops-grid">
+  <div class="panel">
+    <div class="panel-head">
+      <div class="panel-label" style="margin:0">TENTATIVE SUSPECTE · DÉCISION M5 ET PERMISSIONS</div>
+      <span class="pill tone-idle" id="decisionOutcomePill" style="margin-left:auto">—</span>
+    </div>
+    <div class="panel-body" id="decisionBody"></div>
+  </div>
+  <div class="panel">
+    <div class="panel-head">
+      <div class="panel-label" style="margin:0">BLOCAGE PRÉVENTIF M5 ≠ DÉTECTION M4</div>
+    </div>
+    <div class="panel-body" id="distinctionBody"></div>
+  </div>
+</div>
+
+<div class="ops-grid">
+  <div class="panel">
+    <div class="panel-head">
+      <div class="panel-label" style="margin:0">ALERTES M4 · TYPE, SÉVÉRITÉ, JUSTIFICATION</div>
+      <span class="pill tone-idle" id="alertsPill" style="margin-left:auto">0</span>
+    </div>
+    <div class="panel-body" id="alertsBody"></div>
+  </div>
+  <div class="panel">
+    <div class="panel-head">
+      <div class="panel-label" style="margin:0">ÉVÉNEMENTS CLOUDTRAIL · MISSION, AGENT, RESSOURCE, RÉSULTAT</div>
+      <span class="pill tone-idle" id="ctPill" style="margin-left:auto">0</span>
+    </div>
+    <div class="panel-body" id="ctBody"></div>
+  </div>
+</div>
+
+<div class="forensic-wrap">
+  <div class="story-head">
+    <div class="panel-label" style="margin:0">ANALYSE FORENSIC COMPLÈTE · M6 · CHAÎNE, ORIGINE, DÉVIATION, PREUVES</div>
+    <span class="pill tone-idle" id="forensicChainPill">—</span>
+  </div>
+  <div class="forensic-grid" id="forensicGrid"></div>
+  <div class="soc-answers" id="socAnswers"></div>
 </div>
 
 <script>
@@ -3969,7 +5086,7 @@ DATA.edges.forEach(edge => {
   const g = svgEl("g", { class: "edge-group", "data-id": edge.id, tabindex: "0" });
   const hit = svgEl("path", { d: edge.d, class: "edge-hit" });
   const path = svgEl("path", { d: edge.d, class: "edge-path state-idle", "marker-end": "url(#arrow-idle)" });
-  const label = svgEl("text", { x: edge.lx, y: edge.ly, class: "edge-label state-idle", "text-anchor": "middle" }, truncate(edge.label, 32));
+  const label = svgEl("text", { x: edge.lx, y: edge.ly, class: "edge-label state-idle", "text-anchor": "middle" }, truncate(edge.label, 24));
   const title = svgEl("title", {}, `${edge.label} · ${nodeById[edge.from] ? nodeById[edge.from].title : edge.from} → ${nodeById[edge.to] ? nodeById[edge.to].title : edge.to}`);
   g.appendChild(title);
   g.appendChild(hit);
@@ -3986,7 +5103,7 @@ DATA.edges.forEach(edge => {
     }
   });
   edgesG.appendChild(g);
-  edgeEls[edge.id] = { g, hit, path, label };
+  edgeEls[edge.id] = { g, hit, path, label, baseLabel: truncate(edge.label, 24) };
 });
 svg.appendChild(edgesG);
 
@@ -4007,6 +5124,7 @@ DATA.nodes.forEach(node => {
   const badgeDot = svgEl("rect", { class: "node-badge-dot", x: 28, y: 38, width: 6, height: 6, fill: TONE.idle });
   const badgeText = svgEl("text", { x: 39, y: 44, class: "node-badge", fill: TONE.idle }, "");
   const detailText = svgEl("text", { x: 28, y: 65, class: "node-detail" }, "");
+  const tsText = svgEl("text", { x: node.w - 11, y: node.h - 8, class: "node-ts", "text-anchor": "end" }, "");
 
   g.appendChild(tooltip);
   g.appendChild(respRing);
@@ -4018,6 +5136,7 @@ DATA.nodes.forEach(node => {
   g.appendChild(badgeDot);
   g.appendChild(badgeText);
   g.appendChild(detailText);
+  g.appendChild(tsText);
   g.addEventListener("click", event => {
     event.stopPropagation();
     selectTarget("node", node.id, true);
@@ -4029,7 +5148,7 @@ DATA.nodes.forEach(node => {
     }
   });
   nodesG.appendChild(g);
-  nodeEls[node.id] = { g, card, respRing, selRing, dot, titleText, evText, badgeDot, badgeText, detailText };
+  nodeEls[node.id] = { g, card, respRing, selRing, dot, titleText, evText, badgeDot, badgeText, detailText, tsText };
 });
 svg.appendChild(nodesG);
 
@@ -4075,6 +5194,14 @@ function applyCursor(options = {}) {
   const lastEvent = cursor > 0 ? DATA.events[cursor - 1] : null;
   const flashTargets = new Set();
   if (flash && lastEvent) lastEvent.targets.forEach(t => flashTargets.add(t));
+  const dec = DATA.decision || {};
+  const decisionActive = !!dec.isSuspicious
+    && dec.activateAt !== null && dec.activateAt !== undefined
+    && cursor > dec.activateAt;
+  const activationTs = id => {
+    const at = activation[id];
+    return at !== undefined && cursor > at && DATA.events[at] ? DATA.events[at].ts : null;
+  };
 
   DATA.nodes.forEach(node => {
     const els = nodeEls[node.id];
@@ -4099,6 +5226,8 @@ function applyCursor(options = {}) {
       node.w > 260 ? 46 : 36
     );
     els.evText.textContent = `${node.evidence.length} ev`;
+    els.tsText.textContent = st === "idle" ? "" : fmtTime(activationTs(node.id));
+    els.g.classList.toggle("suspect-agent", decisionActive && node.id === dec.agentNode);
     if (flash && flashTargets.has(node.id)) {
       els.g.classList.remove("lit");
       void els.g.offsetWidth;
@@ -4114,6 +5243,9 @@ function applyCursor(options = {}) {
     els.path.setAttribute("class", `edge-path state-${st}`);
     els.path.setAttribute("marker-end", `url(#arrow-${st === "responsible" ? "bad" : st})`);
     els.label.setAttribute("class", `edge-label state-${st}`);
+    const edgeTs = activationTs(edge.id);
+    els.label.textContent = els.baseLabel + (edgeTs !== null && st !== "idle" ? ` · ${fmtTime(edgeTs)}` : "");
+    els.g.classList.toggle("decision-path", decisionActive && (dec.connectionIds || []).includes(edge.id));
     if (flash && flashTargets.has(edge.id)) {
       els.g.classList.remove("lit");
       void els.g.offsetWidth;
@@ -4123,14 +5255,22 @@ function applyCursor(options = {}) {
   });
 
   if (selected) {
-    const selectedItem = selected.kind === "node"
-      ? nodeById[selected.id]
-      : (selected.kind === "edge" ? edgeById[selected.id] : storyById[selected.id]);
     const badgeEl = document.getElementById("selBadge");
-    if (selectedItem && badgeEl) {
-      const [stateText, stateTone] = stateLabelFor(selected.kind, selectedItem);
-      badgeEl.textContent = stateText;
-      badgeEl.className = `pill tone-${stateTone}`;
+    if (selected.kind === "event") {
+      const ev = DATA.events[selected.id];
+      if (ev && badgeEl) {
+        badgeEl.textContent = String(ev.kind || "ÉVÉNEMENT").toUpperCase();
+        badgeEl.className = `pill tone-${ev.tone || "info"}`;
+      }
+    } else {
+      const selectedItem = selected.kind === "node"
+        ? nodeById[selected.id]
+        : (selected.kind === "edge" ? edgeById[selected.id] : storyById[selected.id]);
+      if (selectedItem && badgeEl) {
+        const [stateText, stateTone] = stateLabelFor(selected.kind, selectedItem);
+        badgeEl.textContent = stateText;
+        badgeEl.className = `pill tone-${stateTone}`;
+      }
     }
   }
 
@@ -4138,7 +5278,10 @@ function applyCursor(options = {}) {
   document.querySelectorAll(".stream-item").forEach((item, index) => {
     item.classList.toggle("done", index < cursor);
     item.classList.toggle("current", cursor > 0 && index === cursor - 1);
+    item.classList.toggle("selected", !!selected && selected.kind === "event" && selected.id === index);
   });
+
+  updateTimeline();
 }
 
 function escapeHtml(text) {
@@ -4199,6 +5342,9 @@ function focusStory(stage) {
 // ---------- Evidence panel ----------
 function stateLabelFor(kind, item) {
   if (!item) return ["—", "idle"];
+  if (kind === "event") {
+    return [String(item.kind || "ÉVÉNEMENT").toUpperCase(), item.tone || "info"];
+  }
   if (kind === "stage") {
     return [item.badge || "SANS PREUVE", item.state || "idle"];
   }
@@ -4218,6 +5364,10 @@ function stateLabelFor(kind, item) {
 }
 
 function selectTarget(kind, id, userAction = false) {
+  if (kind === "event") {
+    selectEvent(id, userAction);
+    return;
+  }
   if (userAction && kind === "stage") {
     stopPlayback();
     cursor = DATA.events.length;
@@ -4228,6 +5378,7 @@ function selectTarget(kind, id, userAction = false) {
   selected = { kind, id };
   document.querySelectorAll(".node.selected").forEach(el => el.classList.remove("selected"));
   document.querySelectorAll(".edge-group.selected").forEach(el => el.classList.remove("selected"));
+  document.querySelectorAll(".stream-item.selected").forEach(el => el.classList.remove("selected"));
   clearStoryFocus();
   if (kind === "node" && nodeEls[id]) nodeEls[id].g.classList.add("selected");
   if (kind === "edge" && edgeEls[id]) edgeEls[id].g.classList.add("selected");
@@ -4289,29 +5440,49 @@ function renderEvidence(kind, id) {
     return;
   }
 
-  evidence.forEach(ev => {
-    const card = el("div", "ev-card");
-    const head = el("div", "ev-head");
-    head.appendChild(el("span", "ev-kind", ev.kind || "evidence"));
-    head.appendChild(el("span", "", fmtTime(ev.ts, true)));
-    card.appendChild(head);
-    card.appendChild(el("div", "ev-title", ev.title || ""));
-    if (ev.detail) card.appendChild(el("div", "ev-detail", ev.detail));
-    if (ev.fields && ev.fields.length) {
-      const dl = el("dl", "ev-fields");
-      ev.fields.forEach(([label, value]) => {
-        dl.appendChild(el("dt", "", label));
-        dl.appendChild(el("dd", "", value));
-      });
-      card.appendChild(dl);
-    }
-    if (ev.raw && Object.keys(ev.raw).length) {
-      const details = el("details", "raw");
-      details.appendChild(el("summary", "", "JSON BRUT"));
-      details.appendChild(el("pre", "", JSON.stringify(ev.raw, null, 2)));
-      card.appendChild(details);
-    }
-    listEl.appendChild(card);
+  const evidenceGroups = [
+    { keys: ["span"], label: "TRACES OPENTELEMETRY (M1–M6)" },
+    { keys: ["token"], label: "IDENTITÉ & JETON (M1)" },
+    { keys: ["registry"], label: "REGISTRE AGENTS & DÉLÉGATIONS (M1/M2)" },
+    { keys: ["approval"], label: "INTENTION & APPROBATION HUMAINE (M3)" },
+    { keys: ["decision"], label: "DÉCISIONS M5 & DÉLÉGATIONS" },
+    { keys: ["cloudtrail"], label: "ÉVÉNEMENTS CLOUDTRAIL" },
+    { keys: ["detection"], label: "DÉTECTIONS M4" },
+    { keys: ["attribution", "chain", "correlation", "incident"], label: "CORRÉLATION & ATTRIBUTION FORENSIC (M6)" },
+  ];
+  const knownKinds = new Set(evidenceGroups.flatMap(group => group.keys));
+  const buckets = evidenceGroups
+    .map(group => ({ label: group.label, items: evidence.filter(ev => group.keys.includes(ev.kind)) }))
+    .filter(group => group.items.length);
+  const leftovers = evidence.filter(ev => !knownKinds.has(ev.kind));
+  if (leftovers.length) buckets.push({ label: "AUTRES PREUVES", items: leftovers });
+
+  buckets.forEach(group => {
+    listEl.appendChild(el("div", "subhead", `${group.label} · ${group.items.length}`));
+    group.items.forEach(ev => {
+      const card = el("div", "ev-card");
+      const head = el("div", "ev-head");
+      head.appendChild(el("span", "ev-kind", ev.kind || "evidence"));
+      head.appendChild(el("span", "", fmtTime(ev.ts, true)));
+      card.appendChild(head);
+      card.appendChild(el("div", "ev-title", ev.title || ""));
+      if (ev.detail) card.appendChild(el("div", "ev-detail", ev.detail));
+      if (ev.fields && ev.fields.length) {
+        const dl = el("dl", "ev-fields");
+        ev.fields.forEach(([label, value]) => {
+          dl.appendChild(el("dt", "", label));
+          dl.appendChild(el("dd", "", value));
+        });
+        card.appendChild(dl);
+      }
+      if (ev.raw && Object.keys(ev.raw).length) {
+        const details = el("details", "raw");
+        details.appendChild(el("summary", "", "JSON BRUT"));
+        details.appendChild(el("pre", "", JSON.stringify(ev.raw, null, 2)));
+        card.appendChild(details);
+      }
+      listEl.appendChild(card);
+    });
   });
 }
 
@@ -4364,6 +5535,92 @@ function renderStageEvidence(stage, listEl, titleEl, metaEl, badgeEl) {
   }
 }
 
+// ---------- Event selection ----------
+function selectEvent(index, userAction = true) {
+  const ev = DATA.events[index];
+  if (!ev) return;
+  selected = { kind: "event", id: index };
+  if (userAction) {
+    stopPlayback();
+    cursor = Math.min(DATA.events.length, index + 1);
+  }
+  clearStoryFocus();
+  document.querySelectorAll(".node.selected").forEach(el => el.classList.remove("selected"));
+  document.querySelectorAll(".edge-group.selected").forEach(el => el.classList.remove("selected"));
+  applyCursor({ flash: false });
+  const item = document.querySelectorAll(".stream-item")[index];
+  if (item && item.scrollIntoView) item.scrollIntoView({ block: "nearest" });
+  renderEventEvidence(index);
+}
+
+function renderEventEvidence(index) {
+  const ev = DATA.events[index];
+  const titleEl = document.getElementById("selTitle");
+  const metaEl = document.getElementById("selMeta");
+  const badgeEl = document.getElementById("selBadge");
+  const listEl = document.getElementById("evidenceList");
+  listEl.replaceChildren();
+  if (!ev) return;
+  titleEl.textContent = ev.title || `Événement #${index + 1}`;
+  metaEl.textContent = `ÉVÉNEMENT #${index + 1}/${DATA.events.length} · ${String(ev.kind || "").toUpperCase()} · ${fmtTime(ev.ts, true)}`;
+  badgeEl.textContent = String(ev.kind || "ÉVÉNEMENT").toUpperCase();
+  badgeEl.className = `pill tone-${ev.tone || "info"}`;
+
+  const card = el("div", "ev-card");
+  const head = el("div", "ev-head");
+  head.appendChild(el("span", "ev-kind", ev.kind || "event"));
+  head.appendChild(el("span", "", fmtTime(ev.ts, true)));
+  card.appendChild(head);
+  card.appendChild(el("div", "ev-title", ev.title || ""));
+  if (ev.detail) card.appendChild(el("div", "ev-detail", ev.detail));
+  if (ev.fields && ev.fields.length) {
+    const dl = el("dl", "ev-fields");
+    ev.fields.forEach(field => {
+      if (!Array.isArray(field) || field.length < 2) return;
+      dl.appendChild(el("dt", "", field[0]));
+      dl.appendChild(el("dd", "", field[1]));
+    });
+    card.appendChild(dl);
+  }
+  listEl.appendChild(card);
+
+  if (ev.targets && ev.targets.length) {
+    const box = el("div", "story-targets");
+    box.appendChild(el("div", "story-target-label", "PREUVES ASSOCIÉES — OUVRIR LE NŒUD OU LA CONNEXION"));
+    const row = el("div", "story-target-row");
+    ev.targets.forEach(id => {
+      const isNode = !!nodeById[id];
+      const target = isNode ? nodeById[id] : edgeById[id];
+      if (!target) return;
+      const label = isNode ? target.title : target.label;
+      const button = el("button", "story-target-btn", label);
+      button.type = "button";
+      button.addEventListener("click", () => selectTarget(isNode ? "node" : "edge", id, false));
+      row.appendChild(button);
+    });
+    box.appendChild(row);
+    listEl.appendChild(box);
+  }
+
+  if (DATA.events.length > 1) {
+    const navBox = el("div", "story-targets");
+    navBox.appendChild(el("div", "story-target-label", "REJOUER LA CHRONOLOGIE"));
+    const row = el("div", "story-target-row");
+    const prev = el("button", "story-target-btn", "← ÉTAPE PRÉCÉDENTE");
+    prev.type = "button";
+    prev.disabled = index <= 0;
+    prev.addEventListener("click", () => selectEvent(index - 1, true));
+    const next = el("button", "story-target-btn", "ÉTAPE SUIVANTE →");
+    next.type = "button";
+    next.disabled = index >= DATA.events.length - 1;
+    next.addEventListener("click", () => selectEvent(index + 1, true));
+    row.appendChild(prev);
+    row.appendChild(next);
+    navBox.appendChild(row);
+    listEl.appendChild(navBox);
+  }
+}
+
 // ---------- Stream ----------
 function buildStream() {
   const stream = document.getElementById("stream");
@@ -4380,6 +5637,15 @@ function buildStream() {
     const main = el("span", "");
     main.appendChild(el("div", "s-title", ev.title));
     if (ev.detail) main.appendChild(el("div", "s-detail", ev.detail));
+    if (ev.fields && ev.fields.length) {
+      const fields = el("div", "s-fields");
+      ev.fields.forEach(field => {
+        if (!Array.isArray(field) || field.length < 2) return;
+        fields.appendChild(el("span", "", field[0]));
+        fields.appendChild(el("span", "", field[1]));
+      });
+      if (fields.childElementCount) main.appendChild(fields);
+    }
     const tags = el("div", "s-targets");
     ev.targets.slice(0, 5).forEach(id => {
       const target = nodeById[id] || edgeById[id];
@@ -4388,15 +5654,99 @@ function buildStream() {
     });
     main.appendChild(tags);
     item.appendChild(main);
-    item.addEventListener("click", () => {
-      stopPlayback();
-      cursor = DATA.events.length;
-      applyCursor({ flash: false });
-      const target = ev.targets.find(id => nodeById[id] || edgeById[id]);
-      if (target) selectTarget(nodeById[target] ? "node" : "edge", target, false);
-    });
+    item.addEventListener("click", () => selectEvent(index, true));
     stream.appendChild(item);
   });
+}
+
+// ---------- Interactive timeline ----------
+const tlEls = {};
+
+function buildTicks() {
+  if (!tlEls.ticks) return;
+  tlEls.ticks.replaceChildren();
+  const total = DATA.events.length;
+  DATA.events.forEach((ev, index) => {
+    const tick = el("button", `tl-tick tone-${ev.tone || "info"}`);
+    tick.type = "button";
+    tick.style.left = `${total <= 1 ? 50 : (index / (total - 1)) * 100}%`;
+    tick.title = `#${index + 1} · ${fmtTime(ev.ts, true)} · ${ev.title}`;
+    tick.setAttribute("aria-label", tick.title);
+    tick.addEventListener("click", event => {
+      event.stopPropagation();
+      stopPlayback();
+      cursor = index + 1;
+      selectEvent(index, false);
+    });
+    tlEls.ticks.appendChild(tick);
+  });
+}
+
+function updateTimeline() {
+  if (!tlEls.range) return;
+  const total = DATA.events.length;
+  tlEls.count.textContent = `${total} ÉVÉNEMENT${total > 1 ? "S" : ""}`;
+  tlEls.range.max = String(total);
+  tlEls.range.value = String(cursor);
+  tlEls.range.disabled = total === 0;
+  tlEls.prev.disabled = cursor <= 0;
+  tlEls.next.disabled = cursor >= total;
+  tlEls.play.disabled = total === 0;
+  tlEls.play.textContent = playing
+    ? "⏸ PAUSE"
+    : (total > 0 && cursor >= total ? "↻ REJOUER" : "▶ REJOUER");
+  const ev = cursor > 0 ? DATA.events[cursor - 1] : null;
+  tlEls.label.textContent = ev
+    ? `#${cursor}/${total} · ${fmtTime(ev.ts, true)} · ${ev.title}`
+    : `AVANT LE PREMIER ÉVÉNEMENT (0/${total})`;
+  document.querySelectorAll(".tl-tick").forEach((tick, index) => {
+    tick.classList.toggle("done", index < cursor);
+  });
+}
+
+function initTimeline() {
+  tlEls.count = document.getElementById("tlCount");
+  tlEls.reset = document.getElementById("tlReset");
+  tlEls.prev = document.getElementById("tlPrev");
+  tlEls.play = document.getElementById("tlPlay");
+  tlEls.next = document.getElementById("tlNext");
+  tlEls.end = document.getElementById("tlEnd");
+  tlEls.range = document.getElementById("tlRange");
+  tlEls.label = document.getElementById("tlLabel");
+  tlEls.ticks = document.getElementById("tlTicks");
+  if (!tlEls.range) return;
+  tlEls.range.addEventListener("input", () => {
+    const nextCursor = Number(tlEls.range.value) || 0;
+    stopPlayback();
+    cursor = Math.max(0, Math.min(DATA.events.length, nextCursor));
+    applyCursor({ flash: false });
+  });
+  tlEls.reset.addEventListener("click", () => {
+    stopPlayback();
+    cursor = 0;
+    applyCursor({ flash: false });
+  });
+  tlEls.prev.addEventListener("click", () => {
+    stopPlayback();
+    cursor = Math.max(0, cursor - 1);
+    applyCursor({ flash: false });
+  });
+  tlEls.next.addEventListener("click", () => {
+    stopPlayback();
+    cursor = Math.min(DATA.events.length, cursor + 1);
+    applyCursor({ flash: false });
+  });
+  tlEls.end.addEventListener("click", () => {
+    stopPlayback();
+    cursor = DATA.events.length;
+    applyCursor({ flash: false });
+  });
+  tlEls.play.addEventListener("click", () => {
+    if (playing) stopPlayback();
+    else startPlayback();
+  });
+  buildTicks();
+  updateTimeline();
 }
 
 // ---------- Playback ----------
@@ -4445,6 +5795,411 @@ function pausePlayback() {
   stopPlayback();
 }
 
+// ---------- SOC panels ----------
+function addKv(dl, label, value) {
+  if (value === undefined || value === null || value === "") return;
+  dl.appendChild(el("dt", "", label));
+  dl.appendChild(el("dd", "", String(value)));
+}
+
+function addChipRow(dl, label, items, chipClass, emptyText) {
+  dl.appendChild(el("dt", "", label));
+  const dd = el("dd", "");
+  const list = (items || []).filter(Boolean);
+  if (!list.length) {
+    dd.textContent = emptyText || "—";
+  } else {
+    list.forEach(item => dd.appendChild(el("span", `perm-chip${chipClass ? " " + chipClass : ""}`, item)));
+  }
+  dl.appendChild(dd);
+}
+
+function outcomeTone(outcome) {
+  if (outcome === "DENY") return "bad";
+  if (outcome === "ALLOW") return "ok";
+  if (outcome === "REQUIRE_APPROVAL") return "warn";
+  return "idle";
+}
+
+function buildDecisionPanel() {
+  const d = DATA.decision || {};
+  const pill = document.getElementById("decisionOutcomePill");
+  const body = document.getElementById("decisionBody");
+  if (!body) return;
+  if (pill) {
+    pill.textContent = d.outcome || "—";
+    pill.className = `pill tone-${outcomeTone(d.outcome)}`;
+  }
+  body.replaceChildren();
+  if (!d.present) {
+    body.appendChild(el("div", "empty-ev", "Aucune décision M5 persistée pour cette mission : la Gateway n'a rien eu à évaluer."));
+    return;
+  }
+
+  const intro = el("div", "story-detail-block");
+  intro.appendChild(el("div", "story-detail-label", d.isSuspicious ? "TENTATIVE SUSPECTE — EXPLICATION DE LA DÉCISION" : "DÉCISION DE LA GATEWAY"));
+  intro.appendChild(el("div", "story-detail-text", d.meaning || ""));
+  if (d.reason) intro.appendChild(el("div", "story-detail-text", `Raison M5 : ${d.reason}`));
+  body.appendChild(intro);
+
+  const connectionText = (d.connectionIds || [])
+    .map(id => (edgeById[id] ? edgeById[id].label : id))
+    .join(" → ");
+  const dl = el("dl", "kv-grid");
+  addKv(dl, "Agent concerné", `${d.agentShort || "—"} (${d.agentId || "—"}) · hop ${d.hop === null || d.hop === undefined ? "—" : d.hop}`);
+  addKv(dl, "Connexion responsable", connectionText || "—");
+  addKv(dl, "Outil · action", `${d.tool || "—"} · ${d.action || "—"}`);
+  addKv(dl, "Ressource demandée", d.requestedResource || "—");
+  addKv(dl, "Ressource ciblée", d.resource || "—");
+  addKv(dl, "Portée compilée · ressources", (d.scopeResources || []).join(", ") || "non journalisée");
+  addKv(dl, "Portée compilée · actions", (d.scopeActions || []).join(", ") || "non journalisée");
+  addKv(dl, "Règle déclenchée", d.ruleId && d.ruleId !== "—" ? d.ruleId : "aucune règle R1–R7 (profil sans règles)");
+  addKv(dl, "Verdict Gateway", d.outcome || "—");
+  addKv(dl, "Horodatage", fmtTime(d.timestamp, true));
+  addKv(dl, "Événement de décision", d.eventId || "—");
+  addKv(dl, "Source des permissions", d.permissionsSource || "—");
+  body.appendChild(dl);
+
+  body.appendChild(el("div", "subhead", "PERMISSIONS DÉTENUES vs MANQUANTES"));
+  const perms = el("dl", "kv-grid");
+  addChipRow(perms, "Permissions détenues", d.heldPermissions, "ok", "non journalisées");
+  addChipRow(perms, "Permissions requises", d.requiredPermissions, "scope", "—");
+  addChipRow(
+    perms,
+    "Permissions manquantes",
+    d.missingPermissions,
+    "missing",
+    d.outcome === "ALLOW" ? "aucune — accès autorisé" : "aucune permission manquante journalisée"
+  );
+  if (d.outOfScope) {
+    addKv(perms, "Accès hors portée", "OUI — la ressource demandée dépasse la portée compilée par M3");
+  }
+  body.appendChild(perms);
+
+  body.appendChild(el("div", "subhead", "ÉVALUATION DES RÈGLES R1–R7"));
+  const rules = el("div", "rules-list");
+  (d.rules || []).forEach(rule => {
+    const row = el("div", "rule-row");
+    row.dataset.status = rule.status || "not_evaluated";
+    row.dataset.outcome = d.outcome || "";
+    row.appendChild(el("span", "rule-id", rule.id));
+    row.appendChild(el("span", "rule-title", rule.title));
+    const statusLabel = rule.status === "triggered"
+      ? "DÉCLENCHÉE"
+      : (rule.status === "passed" ? "ÉVALUÉE · NON DÉCLENCHÉE" : "NON ÉVALUÉE");
+    row.appendChild(el("span", "rule-detail", `${statusLabel} — ${rule.detail} — ${rule.description}`));
+    rules.appendChild(row);
+  });
+  body.appendChild(rules);
+}
+
+function appendDistCard(body, title, lines) {
+  const card = el("div", "dist-card");
+  card.appendChild(el("h4", "", title));
+  lines.filter(Boolean).forEach((line, index) => {
+    const p = el("p", "", line);
+    if (index === 0) p.style.color = "#e5d0aa";
+    card.appendChild(p);
+  });
+  body.appendChild(card);
+}
+
+function buildDistinction() {
+  const body = document.getElementById("distinctionBody");
+  if (!body) return;
+  body.replaceChildren();
+  const pvd = DATA.preventiveVsDetection || {};
+  const pre = pvd.preventive || {};
+  const det = pvd.detection || {};
+
+  appendDistCard(body, "M5 · CONTRÔLE PRÉVENTIF — AVANT EXÉCUTION (MCP GATEWAY)", [
+    `Appliqué : ${pre.applied ? "OUI" : "NON"} · Bloquant : ${pre.blocked ? "OUI" : "NON"} · Verdict : ${pre.outcome || "—"}${pre.ruleId && pre.ruleId !== "—" ? ` · Règle ${pre.ruleId}` : ""}`,
+    `Horodatage : ${fmtTime(pre.timestamp, true)}`,
+    pre.fact || "Aucune décision M5 persistée.",
+    pre.justification ? `Justification : ${pre.justification}` : "",
+  ]);
+  const detTime = det.timestamp !== null && det.timestamp !== undefined ? det.timestamp : det.timestampFallback;
+  appendDistCard(body, "M4 · DÉTECTION — CONSTAT POST-ÉVÉNEMENT (MOTEUR SIGMA)", [
+    `Détection persistée : ${det.applied ? "OUI" : "NON"} · ${det.count || 0} alerte(s) · ${det.type || "—"} · sévérité ${det.severity || "—"}`,
+    `Horodatage : ${fmtTime(detTime, true)}`,
+    det.fact || "Aucune détection M4 persistée.",
+    det.justification ? `Justification : ${det.justification}` : "",
+  ]);
+  body.appendChild(el("div", "dist-note", pvd.distinction || ""));
+}
+
+function buildAlerts() {
+  const body = document.getElementById("alertsBody");
+  const pill = document.getElementById("alertsPill");
+  if (!body) return;
+  body.replaceChildren();
+  const alerts = DATA.alerts || [];
+  if (pill) {
+    const hasBad = alerts.some(alert => alert.severityTone === "bad");
+    pill.textContent = `${alerts.length} ALERTE${alerts.length > 1 ? "S" : ""}`;
+    pill.className = `pill tone-${hasBad ? "bad" : (alerts.length ? "warn" : "idle")}`;
+  }
+  if (!alerts.length) {
+    body.appendChild(el("div", "empty-ev",
+      "Aucune alerte M4 persistée pour cette mission. Une décision préventive M5 (DENY/REQUIRE_APPROVAL) ne constitue pas une détection M4."));
+    return;
+  }
+  alerts.forEach(alert => {
+    const card = el("div", `alert-card sev-${alert.severityTone || "info"}`);
+    const head = el("div", "alert-head");
+    head.appendChild(el("span", "alert-type", alert.type || "détection"));
+    head.appendChild(el("span", `pill tone-${alert.severityTone || "info"}`, alert.severity || "—"));
+    head.appendChild(el("span", "alert-time", fmtTime(alert.timestamp, true)));
+    card.appendChild(head);
+    const dl = el("dl", "kv-grid");
+    addKv(dl, "Agent impliqué", `${alert.agentShort || "—"} (${alert.agentId || "—"})`);
+    addKv(dl, "Ressource", alert.resource || "—");
+    addKv(dl, "Outcome", alert.outcome || "—");
+    addKv(dl, "Reason code", alert.reasonCode || "—");
+    addKv(dl, "Mission", alert.missionId || "—");
+    addKv(dl, "Trace · Span", `${alert.traceId || "—"} · ${alert.spanId || "—"}`);
+    addKv(dl, "Event ID", alert.eventId || "—");
+    card.appendChild(dl);
+    if (alert.sigmaRules && alert.sigmaRules.length) {
+      const rules = el("div", "forensic-list");
+      alert.sigmaRules.forEach(rule => {
+        const parts = [rule.name || "règle"];
+        if (rule.level) parts.push(`niveau ${rule.level}`);
+        if (rule.owasp && rule.owasp.length) parts.push(`OWASP ${rule.owasp.join(", ")}`);
+        if (rule.atlas && rule.atlas.length) parts.push(`ATLAS ${rule.atlas.join(", ")}`);
+        rules.appendChild(el("div", `forensic-item ${alert.severityTone || "info"}`, parts.join(" · ")));
+      });
+      card.appendChild(rules);
+    }
+    card.appendChild(el("div", "alert-just", `Justification : ${alert.justification || "—"}`));
+    body.appendChild(card);
+  });
+}
+
+function buildCloudtrail() {
+  const body = document.getElementById("ctBody");
+  const pill = document.getElementById("ctPill");
+  if (!body) return;
+  body.replaceChildren();
+  const events = DATA.cloudtrail || [];
+  if (pill) {
+    const hasFailure = events.some(ev => ev.result === "FAILURE");
+    pill.textContent = `${events.length} ÉVÉNEMENT${events.length > 1 ? "S" : ""}`;
+    pill.className = `pill tone-${hasFailure ? "warn" : (events.length ? "ok" : "idle")}`;
+  }
+  if (!events.length) {
+    body.appendChild(el("div", "empty-ev", "Aucun événement CloudTrail persisté pour cette mission."));
+    return;
+  }
+  events.forEach(ev => {
+    const card = el("div", `alert-card sev-${ev.resultTone || "info"}`);
+    const head = el("div", "alert-head");
+    head.appendChild(el("span", "alert-type", ev.eventName || "Event"));
+    head.appendChild(el("span", `pill tone-${ev.resultTone || "info"}`, ev.result || "—"));
+    head.appendChild(el("span", "alert-time", fmtTime(ev.timestamp, true)));
+    card.appendChild(head);
+    const dl = el("dl", "kv-grid");
+    addKv(dl, "Mission", ev.missionId || "—");
+    addKv(dl, "Agent", `${ev.agentShort || "—"} (${ev.agentId || "—"})`);
+    addKv(dl, "Ressource consultée", ev.resource || "—");
+    addKv(dl, "Ressource demandée", ev.requestedResource || "—");
+    addKv(dl, "Action", ev.action || "—");
+    addKv(dl, "Résultat accès", ev.result || "—");
+    addKv(dl, "Erreur", ev.error || "");
+    addKv(dl, "Event ID", ev.eventId || "—");
+    addKv(dl, "Trace · Span", `${ev.traceId || "—"} · ${ev.spanId || "—"}`);
+    card.appendChild(dl);
+    body.appendChild(card);
+  });
+}
+
+function buildForensic() {
+  const grid = document.getElementById("forensicGrid");
+  const pill = document.getElementById("forensicChainPill");
+  if (!grid) return;
+  grid.replaceChildren();
+  const f = DATA.forensic || {};
+  if (pill) {
+    pill.textContent = f.chainStatus || "—";
+    pill.className = `pill tone-${f.chainTone || "idle"}`;
+  }
+
+  function card(title) {
+    const c = el("div", "forensic-card");
+    c.appendChild(el("h4", "", title));
+    return c;
+  }
+  function empty(container, text) {
+    container.appendChild(el("div", "empty-ev", text));
+  }
+
+  // 1. Agent chain, parent-child relations, delegation history
+  const chainCard = card("Chaîne d'agents · relations · délégations");
+  const chainDl = el("dl", "kv-grid");
+  addKv(chainDl, "Statut chaîne", f.chainStatus || "—");
+  addKv(chainDl, "Chaînes vérifiées", f.verifiedCount || 0);
+  addKv(chainDl, "Chaînes non vérifiées", f.unverifiedCount || 0);
+  addKv(chainDl, "Validation délégation", f.delegationValidationPerformed ? "exécutée" : "non exécutée");
+  chainCard.appendChild(chainDl);
+  if (f.chains && f.chains.length) {
+    const list = el("div", "forensic-list");
+    f.chains.forEach(chain => {
+      const tone = chain.status === "VÉRIFIÉE" ? "ok" : (chain.status === "NON VÉRIFIÉE" ? "bad" : "info");
+      const item = el("div", `forensic-item ${tone}`, `${chain.short || "—"} · ${chain.status}`);
+      item.title = chain.text || "";
+      list.appendChild(item);
+    });
+    chainCard.appendChild(list);
+  } else {
+    empty(chainCard, "Aucune chaîne d'agents persistée.");
+  }
+  chainCard.appendChild(el("div", "subhead", "RELATIONS PARENT-ENFANT (OTEL)"));
+  if (f.relations && f.relations.length) {
+    const list = el("div", "forensic-list");
+    f.relations.forEach(rel => {
+      list.appendChild(el("div", "forensic-item info",
+        `${rel.childName} (${rel.childAgent}) ← parent ${rel.parentName} (${rel.parentAgent}) · span ${rel.childSpanId} ← ${rel.parentSpanId}`));
+    });
+    chainCard.appendChild(list);
+  } else {
+    empty(chainCard, "Aucune relation parent-enfant persistée.");
+  }
+  chainCard.appendChild(el("div", "subhead", "HISTORIQUE DES DÉLÉGATIONS"));
+  if (f.delegationHistory && f.delegationHistory.length) {
+    const list = el("div", "forensic-list");
+    f.delegationHistory.forEach(item => {
+      const parts = [];
+      if (item.timestamp !== null && item.timestamp !== undefined) parts.push(fmtTime(item.timestamp, true));
+      parts.push(`${item.sourceShort || "—"} → ${item.targetShort || "—"}`);
+      parts.push(item.outcome || "—");
+      if (item.ruleId) parts.push(item.ruleId);
+      if (item.permissions && item.permissions.length) parts.push(`[${item.permissions.join(", ")}]`);
+      const tone = item.outcome === "ALLOW" || item.outcome === "ACTIVE" ? "ok" : (item.outcome === "DENY" ? "bad" : "warn");
+      list.appendChild(el("div", `forensic-item ${tone}`, parts.join(" · ")));
+    });
+    chainCard.appendChild(list);
+  } else {
+    empty(chainCard, "Aucune délégation observée.");
+  }
+  grid.appendChild(chainCard);
+
+  // 2. Origin of the suspicious action
+  const originCard = card("Origine de l'action suspecte");
+  if (f.origin) {
+    const dl = el("dl", "kv-grid");
+    addKv(dl, "Agent", `${f.origin.agentShort || "—"} (${f.origin.agentId || "—"}) · hop ${f.origin.hop === null || f.origin.hop === undefined ? "—" : f.origin.hop}`);
+    addKv(dl, "Règle", f.origin.ruleId || "—");
+    addKv(dl, "Verdict M5", f.origin.outcome || "—");
+    addKv(dl, "Outil · action", `${f.origin.tool || "—"} · ${f.origin.action || "—"}`);
+    addKv(dl, "Ressource ciblée", f.origin.resource || "—");
+    addKv(dl, "Ressource demandée", f.origin.requestedResource || "—");
+    addKv(dl, "Horodatage", fmtTime(f.origin.timestamp, true));
+    addKv(dl, "Étape", f.origin.step || "—");
+    addKv(dl, "Event ID", f.origin.eventId || "—");
+    originCard.appendChild(dl);
+    if (f.origin.reason) originCard.appendChild(el("div", "alert-just", `Raison M5 : ${f.origin.reason}`));
+  } else {
+    empty(originCard, "Aucune décision M5 persistée : l'origine de l'action suspecte n'est pas déterminable.");
+  }
+  grid.appendChild(originCard);
+
+  // 3. Deviation step (excessive permission / unauthorized access)
+  const devCard = card("Étape de déviation · permission excessive ou accès non autorisé");
+  if (f.deviation) {
+    const dl = el("dl", "kv-grid");
+    addKv(dl, "Type de déviation", f.deviation.kind || "—");
+    addKv(dl, "Étape exacte", f.deviation.step || "—");
+    addKv(dl, "Agent", `${f.deviation.agentShort || "—"} (${f.deviation.agentId || "—"}) · hop ${f.deviation.hop === null || f.deviation.hop === undefined ? "—" : f.deviation.hop}`);
+    addKv(dl, "Règle", f.deviation.ruleId || "—");
+    addKv(dl, "Verdict", f.deviation.outcome || "—");
+    addKv(dl, "Ressource ciblée", f.deviation.resource || "—");
+    addKv(dl, "Ressource demandée", f.deviation.requestedResource || "—");
+    addChipRow(dl, "Permissions manquantes", f.deviation.missingPermissions, "missing", "aucune");
+    addKv(dl, "Horodatage", fmtTime(f.deviation.timestamp, true));
+    addKv(dl, "Event ID", f.deviation.eventId || "—");
+    devCard.appendChild(dl);
+    if (f.deviation.description) devCard.appendChild(el("div", "alert-just", f.deviation.description));
+  } else {
+    empty(devCard, "Aucune déviation M5 persistée : aucune permission excessive ni accès non autorisé n'a été identifié.");
+  }
+  grid.appendChild(devCard);
+
+  // 4. Responsible agent + attribution synthesis
+  const respCard = card("Agent responsable");
+  if (f.responsibleAgent) {
+    const dl = el("dl", "kv-grid");
+    addKv(dl, "Agent", `${f.responsibleAgent.label || "—"} (${f.responsibleAgent.agentShort || "—"})`);
+    addKv(dl, "Agent ID", f.responsibleAgent.agentId || "—");
+    addKv(dl, "Hop", f.responsibleAgent.hop === null || f.responsibleAgent.hop === undefined ? "—" : f.responsibleAgent.hop);
+    addKv(dl, "Base", f.responsibleAgent.basis || "—");
+    addKv(dl, "Depuis", fmtTime(f.responsibleAgent.since, true));
+    addKv(dl, "Raison", f.responsibleAgent.reason || "—");
+    respCard.appendChild(dl);
+  } else {
+    empty(respCard, "Les données disponibles ne permettent pas d'identifier un agent responsable.");
+  }
+  if (f.attributionFact || f.attributionJustification || f.attributionOutcome) {
+    respCard.appendChild(el("div", "subhead", "SYNTHÈSE ATTRIBUTION M6"));
+    [f.attributionFact, f.attributionJustification, f.attributionOutcome].filter(Boolean).forEach(text => {
+      respCard.appendChild(el("div", "alert-just", text));
+    });
+  }
+  grid.appendChild(respCard);
+
+  // 5. Security rules involved
+  const rulesCard = card("Règles de sécurité impliquées (R1–R7)");
+  if (f.rulesInvolved && f.rulesInvolved.length) {
+    const list = el("div", "forensic-list");
+    f.rulesInvolved.forEach(rule => {
+      const tone = rule.status === "triggered" ? "bad" : "ok";
+      const statusLabel = rule.status === "triggered" ? "DÉCLENCHÉE" : "ÉVALUÉE · OK";
+      list.appendChild(el("div", `forensic-item ${tone}`, `${rule.id} · ${rule.title} · ${statusLabel} — ${rule.detail}`));
+    });
+    rulesCard.appendChild(list);
+  } else {
+    empty(rulesCard, "Aucune règle R1–R7 évaluée pour cette mission.");
+  }
+  grid.appendChild(rulesCard);
+
+  // 6. Correlated evidence
+  const evCard = card("Preuves corrélées");
+  const counts = f.evidenceCounts || {};
+  const evDl = el("dl", "kv-grid");
+  addKv(evDl, "Spans OTel", counts.spans || 0);
+  addKv(evDl, "Décisions M5", counts.decisions || 0);
+  addKv(evDl, "Détections M4", counts.detections || 0);
+  addKv(evDl, "Événements CloudTrail", counts.cloudtrail || 0);
+  addKv(evDl, "Approbations", counts.approvals || 0);
+  addKv(evDl, "Corrélations M6", counts.correlations || 0);
+  addKv(evDl, "Éléments de preuve", counts.evidenceItems || 0);
+  evCard.appendChild(evDl);
+  evCard.appendChild(el("div", "subhead", "CORRÉLATIONS CLOUDTRAIL ↔ TRACES"));
+  if (f.correlations && f.correlations.length) {
+    const list = el("div", "forensic-list");
+    f.correlations.forEach(corr => {
+      const tone = corr.accessStatus === "FAILURE" ? "warn" : "info";
+      list.appendChild(el("div", `forensic-item ${tone}`,
+        `${fmtTime(corr.timestamp, true)} · ${corr.eventName} · ${corr.agentShort} · ${corr.accessStatus} · trace ${corr.traceId} / span ${corr.spanId} / event ${corr.eventId}`));
+    });
+    evCard.appendChild(list);
+  } else {
+    empty(evCard, "Aucune corrélation CloudTrail–trace persistée.");
+  }
+  grid.appendChild(evCard);
+
+  // Three SOC questions
+  const answers = document.getElementById("socAnswers");
+  if (answers) {
+    answers.replaceChildren();
+    (f.questions || []).forEach((item, index) => {
+      const answer = el("div", "soc-answer");
+      answer.appendChild(el("div", "soc-question", `Q${index + 1} · ${item.question || ""}`));
+      answer.appendChild(el("div", "soc-answer-text", item.answer || "—"));
+      answers.appendChild(answer);
+    });
+  }
+}
+
 // ---------- Init ----------
 function init() {
   document.getElementById("hudMission").textContent = DATA.missionId || "AUCUNE MISSION";
@@ -4459,6 +6214,12 @@ function init() {
 
   buildStory();
   buildStream();
+  buildDecisionPanel();
+  buildDistinction();
+  buildAlerts();
+  buildCloudtrail();
+  buildForensic();
+  initTimeline();
   cursor = 0;
   applyCursor({ flash: false });
 

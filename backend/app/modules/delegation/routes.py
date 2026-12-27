@@ -132,6 +132,25 @@ def create_delegation(
     )
 
     # 5. Auditer la décision.
+    delegation_missing = []
+    if decision.outcome != "ALLOW":
+        if decision.rule_id == "R5":
+            delegation_missing = [
+                f"delegation:{permission}"
+                for permission in sorted(
+                    requested_permissions - set(parent_permissions)
+                )
+            ]
+        elif decision.rule_id == "R6":
+            delegation_missing = [
+                f"depth:{len(actor_chain)}/{max_depth}"
+            ]
+        if not delegation_missing:
+            delegation_missing = [
+                f"delegation:{permission}"
+                for permission in sorted(requested_permissions)
+            ]
+
     record_decision(
         agent_id=f"agent:{parent_id}",
         mission_id=data.mission_id,
@@ -144,6 +163,19 @@ def create_delegation(
         rule_id=decision.rule_id,
         reason=decision.reason,
         evaluated_rules=decision.evaluated_rules,
+        agent_permissions=list(parent_permissions),
+        effective_permissions=list(parent_permissions),
+        parent_permissions=list(parent_permissions),
+        delegated_permissions=sorted(requested_permissions),
+        required_permissions=[
+            f"delegate:{data.child_agent_id}:{permission}"
+            for permission in sorted(requested_permissions)
+        ],
+        missing_permissions=delegation_missing,
+        is_delegated=len(actor_chain) > 1,
+        delegation_depth=len(actor_chain),
+        max_depth=max_depth,
+        chain_valid=True,
     )
 
     if decision.outcome == "DENY":

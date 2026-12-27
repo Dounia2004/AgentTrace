@@ -17,7 +17,7 @@ detects abusive behaviour, and reconstructs verifiable evidence for each mission
 | Execution | MCP tools (`list_resources`, `read_resource`, `write_resource`), simulated S3 resources (`cloud-sim`) and CloudTrail-format audit events (`GetObject` / `PutObject`), human approval workflow | `lab/cloud_sim/`, `lab/agents/graph.py`, `backend/app/modules/approvals/` |
 | M4 - Detection | Five Sigma rules mapped to OWASP/ATLAS (excessive permissions, unauthorized access, delegation escalation, prompt injection, expired permission reuse); mappings exposed by `/monitoring/rules` and alerts | `lab/detection/` |
 | Audit & forensics | OpenTelemetry spans, decision journal, detections and CloudTrail events persisted in PostgreSQL; mission-scoped correlation, agent-chain verification, scope incidents; optional local-LLM incident explanation (advisory only, never decides) | `lab/observability/`, `lab/audit/`, `lab/forensics/` |
-| M6 - Forensic dashboard | Read-only SOC single-page live attack story: auto-refreshing `Attaque → Visualisation → Détection → Blocage → Attribution → Preuves` narrative with per-stage SOC justification, panoramic 5-lane mission scene, attack KPIs, clickable evidence panel and proof chronology; mission registry, approvals, alerts enriched with Sigma rules, delegation topology and incident attribution exposed by the monitoring API | `dashboard/app.py` (Streamlit), `dashboard/panorama.py`, `lab/forensics/dashboard.html` |
+| M6 - Forensic dashboard | Read-only SOC supervision interface: mission card (identifier, scenario, B0-B3 profile, status, timestamps), live SOC indicators (events, alerts, blocked/allowed accesses, risk level), auto-refreshing `Attaque → Visualisation → Détection → Blocage → Attribution → Preuves` narrative, panoramic 5-lane scene with timestamps, interactive chronological timeline replay, Gateway decision/permissions/R1-R7 explanation, M4 alerts, CloudTrail stream, grouped evidence panel, forensic analysis and the three SOC answers; mission registry, approvals, alerts enriched with Sigma rules, delegation topology and incident attribution exposed by the monitoring API | `dashboard/app.py` (Streamlit), `dashboard/panorama.py`, `lab/forensics/dashboard.html` |
 
 Decisions are deterministic: `ALLOW` executes and is audited, `REQUIRE_APPROVAL`
 waits for a human, `DENY` blocks, logs and raises an M4 alert. The LLM never
@@ -119,11 +119,18 @@ in the dashboard and its M2 graph is shown in the panorama.
 
 ### Live attack story (SOC dashboard)
 
-The dashboard is a single page focused on the attack in progress, without
-tabbed phases or replay controls. It keeps the essential elements: header,
-mission selector in the sidebar (newest mission selected automatically when a
-new mission arrives), compact attack KPIs, a six-step attack story strip, and
-one panoramic scene in five lanes connected by arrows:
+The dashboard is a single SOC supervision page focused on the attack in
+progress. When a mission starts, the sidebar selects it automatically and the
+page becomes the SOC story: mission header, mission selector in the sidebar,
+and live SOC indicators. The mission card shows the mission identifier,
+scenario, security profile (`B0`–`B3`), execution status (`EN COURS`,
+`EN ATTENTE`, `TERMINÉE`), start/last-activity timestamps, last M5 verdict,
+last access result and persisted evidence counts. The five SOC indicators are
+generated events, detected alerts, blocked accesses, allowed accesses and risk
+level (`AUCUN` to `CRITIQUE`).
+
+The dashboard shows a six-step attack story strip and one panoramic scene in
+five lanes connected by arrows:
 
 1. Intention and identity: user → M3 intent compiler → M1 agent registry / mission token.
 2. Delegation: main agent → sub-agent A → sub-agent B, with the token level on every hop.
@@ -157,14 +164,41 @@ Each stage is clickable: the left panel shows the technical fact, the SOC
 justification, the impact conclusion, key proof fields and linked source
 buttons that open the corresponding node or arrow evidence on the scene.
 
-The scene is driven only by persisted mission evidence. Nodes and arrows light
-up in the real timestamp order, a node with no evidence stays grey and is never
-animated for decoration, and the responsible agent turns red when its
-attribution is reached. Clicking any stage, node or arrow shows its evidence
-(raw payload, fields and timestamps), and the proof chronology stream lists
-events in timestamp order. Temporal facts such as `PENDING` → `APPROVED` for
-human validation or `ÉVALUATION` → verdict for the gateway reflect the actual
-evidence timeline.
+The scene is driven only by persisted mission evidence. The user + M3 compiler,
+main agent, optional sub-agents, MCP gateway, invoked policy rules and target
+resource light up in real timestamp order; nodes and arrows display their
+timestamp, a node with no evidence stays grey and is never animated for
+decoration. On a suspicious access the concerned agent is highlighted and the
+responsible connection (agent → gateway → policy → verdict) is marked; the
+decision panel shows the requested resource versus the targeted resource, held
+vs required/missing permissions, the Gateway verdict (`ALLOW`, `DENY`,
+`REQUIRE_APPROVAL`), the triggered R1–R7 rule and its evaluation, and why the
+decision was taken. If a CloudTrail event was generated, it appears in the
+event stream with mission ID, agent, accessed/requested resource, action and
+access result. If M4 detected malicious behavior, the alerts panel shows type,
+severity, timestamp, involved agent, Sigma rules/mappings and the detection
+justification. Preventive M5 blocking and post-event M4 detection are shown in
+separate panels and explicitly distinguished; they must not be confused. An
+empty M4 card states that no detection was persisted.
+
+Below the scene, an interactive chronological timeline gathers intent creation,
+token issuance, delegations, security decisions, tool calls, CloudTrail
+events, detections and forensic correlations. Its cursor (slider, ticks,
+previous/next/play controls) replays the scene step by step. Selecting an agent,
+node, connection or event exposes grouped evidence: OpenTelemetry traces,
+parent-child agent relations, recorded decisions, detection events, CloudTrail
+events and delegation history. Clicking a stage, node or arrow opens its
+evidence; the proof stream lists events in timestamp order with expandable
+fields.
+
+Once execution is finished, the forensic analysis summarizes: verified or
+unverified agent chain, origin of the suspicious action, exact deviation step
+(excessive permission or unauthorized access with missing permissions),
+involved security rules, correlated trace ↔ CloudTrail evidence, and the
+responsible agent with its basis (M4 detection, M6 incident, M5 DENY or
+persisted attribution) when data supports it. The final panel answers the three
+SOC questions explicitly: how the attack unfolded, how AgentTrace prevented or
+detected it, and which evidence justifies the conclusion.
 
 The page refreshes automatically: a live fragment polls the monitoring API
 (default every 2 seconds, configurable with

@@ -199,6 +199,87 @@ st.markdown(
         color: {MUTED};
         letter-spacing: .3px;
     }}
+
+    .metric.tone-red .metric-value {{ color: {RED}; }}
+    .metric.tone-amber .metric-value {{ color: {AMBER}; }}
+    .metric.tone-green .metric-value {{ color: {GREEN}; }}
+    .metric.tone-blue .metric-value {{ color: {BLUE}; }}
+
+    .mission-card {{
+        background: {PANEL};
+        border: 1px solid {BORDER};
+        border-left: 3px solid {AMBER};
+        border-radius: 8px;
+        padding: 12px 16px;
+        margin: 10px 0 12px 0;
+    }}
+
+    .mission-card-head {{
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-wrap: wrap;
+        margin-bottom: 10px;
+    }}
+
+    .mission-card-label {{
+        color: {AMBER};
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 9.5px;
+        letter-spacing: 1.4px;
+        font-weight: 700;
+    }}
+
+    .mission-card-id {{
+        color: {TEXT};
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 15px;
+        font-weight: 700;
+        letter-spacing: .6px;
+    }}
+
+    .mission-card-time {{
+        margin-left: auto;
+        color: {MUTED};
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 10px;
+    }}
+
+    .mission-meta-grid {{
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+        gap: 8px 14px;
+    }}
+
+    .mission-meta-item {{
+        border: 1px solid #1e2730;
+        border-radius: 5px;
+        padding: 7px 9px;
+        background: #0d1116;
+        min-width: 0;
+    }}
+
+    .mission-meta-key {{
+        color: {MUTED};
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 8px;
+        letter-spacing: 1px;
+    }}
+
+    .mission-meta-val {{
+        color: {TEXT};
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 11.5px;
+        font-weight: 600;
+        margin-top: 4px;
+        word-break: break-word;
+    }}
+
+    .mission-meta-val.tone-green {{ color: {GREEN}; }}
+    .mission-meta-val.tone-amber {{ color: {AMBER}; }}
+    .mission-meta-val.tone-red {{ color: {RED}; }}
+    .mission-meta-val.tone-blue {{ color: {BLUE}; }}
+    .mission-meta-val.tone-idle {{ color: {MUTED}; }}
     </style>
     """,
     unsafe_allow_html=True,
@@ -284,13 +365,116 @@ def live_signature(
     ).hexdigest()
 
 
-def metric(label, value, note=""):
+def metric(label, value, note="", tone=""):
+    tone_class = f" tone-{tone}" if tone else ""
     st.markdown(
         f"""
-        <div class="metric">
+        <div class="metric{tone_class}">
             <div class="metric-label">{escape(label)}</div>
             <div class="metric-value">{escape(str(value))}</div>
             <div class="metric-note">{escape(note)}</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def format_timestamp(value):
+    if not value:
+        return "—"
+    try:
+        parsed = datetime.fromisoformat(
+            str(value).replace("Z", "+00:00")
+        )
+        return parsed.strftime("%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return str(value)
+
+
+def selected_mission_entry(missions, selected_id):
+    if not selected_id:
+        return {}
+    for item in missions:
+        if isinstance(item, dict) and str(item.get("mission_id")) == str(selected_id):
+            return item
+    return {}
+
+
+def status_tone(status):
+    value = str(status or "").upper()
+    if value == "TERMINÉE":
+        return "green"
+    if value == "EN ATTENTE":
+        return "amber"
+    if value == "EN COURS":
+        return "blue"
+    return "idle"
+
+
+def render_mission_card(mission, selected_id):
+    if not mission:
+        st.markdown(
+            """
+            <div class="mission-card">
+              <div class="mission-card-head">
+                <span class="mission-card-label">MISSION SOC</span>
+                <span class="mission-card-id">AUCUNE MISSION</span>
+              </div>
+              <div class="subtle">Aucune mission avec preuve persistée. Lance une attaque pour voir apparaître la supervision SOC.</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        return
+    mission_id = mission.get("mission_id") or selected_id or "—"
+    scenario = mission.get("scenario_id") or "—"
+    profile = mission.get("mode") or "—"
+    status = mission.get("status") or "—"
+    timestamp = format_timestamp(
+        mission.get("latest_activity") or mission.get("first_activity")
+    )
+    first_timestamp = format_timestamp(mission.get("first_activity"))
+    last_outcome = mission.get("last_outcome") or "—"
+    last_access = mission.get("last_access") or "—"
+    outcome_tone = (
+        "tone-red" if last_outcome == "DENY"
+        else "tone-green" if last_outcome == "ALLOW"
+        else "tone-amber" if last_outcome == "REQUIRE_APPROVAL"
+        else ""
+    )
+    access_tone = (
+        "tone-amber" if last_access == "FAILURE"
+        else "tone-green" if last_access == "SUCCESS"
+        else ""
+    )
+    evidence_summary = (
+        f"{mission.get('spans', 0)} spans · {mission.get('decisions', 0)} décisions · "
+        f"{mission.get('detections', 0)} détections · {mission.get('cloudtrail_events', 0)} CloudTrail"
+    )
+    items = [
+        ("SCÉNARIO", scenario, "", ""),
+        ("PROFIL DE SÉCURITÉ", profile, "", "tone-amber"),
+        ("STATUT D'EXÉCUTION", status, "", f"tone-{status_tone(status)}"),
+        ("DERNIER VERDICT M5", last_outcome, "", outcome_tone),
+        ("DERNIER ACCÈS", last_access, "", access_tone),
+        ("PREUVES PERSISTÉES", evidence_summary, "", ""),
+    ]
+    metas = "".join(
+        f'<div class="mission-meta-item">'
+        f'<div class="mission-meta-key">{escape(label)}</div>'
+        f'<div class="mission-meta-val {extra}">{escape(str(value))}</div>'
+        f'</div>'
+        for label, value, _, extra in items
+    )
+    st.markdown(
+        f"""
+        <div class="mission-card">
+          <div class="mission-card-head">
+            <span class="mission-card-label">MISSION SOC</span>
+            <span class="mission-card-id">{escape(str(mission_id))}</span>
+            <span class="mission-card-time">DÉBUT {escape(first_timestamp)} · DERNIÈRE ACTIVITÉ {escape(timestamp)}</span>
+          </div>
+          <div class="mission-meta-grid">{metas}</div>
         </div>
         """,
         unsafe_allow_html=True,
@@ -484,28 +668,80 @@ if forensic_error:
 
 stats = as_dict(stats_data)
 outcomes = as_dict(stats.get("outcomes"))
+access = as_dict(stats.get("access"))
 forensic = as_dict(forensic_raw)
 spans = safe_list(forensic, "spans")
 detections = safe_list(forensic, "detections")
 decisions = safe_list(forensic, "decisions")
+alert_items = safe_list(alerts_data, "alerts")
+mission_entry = selected_mission_entry(
+    safe_list(missions_data, "missions"),
+    selected_mission,
+)
 
-cols = st.columns(6)
+render_mission_card(mission_entry, selected_mission)
+
+risk_level = stats.get("risk_level") or "AUCUN"
+risk_tone = {
+    "CRITIQUE": "red",
+    "ÉLEVÉ": "red",
+    "MOYEN": "amber",
+    "FAIBLE": "green",
+    "AUCUN": "idle",
+}.get(risk_level, "")
+soc_events = stats.get("soc_events")
+if soc_events is None:
+    soc_events = sum(
+        int(mission.get("spans") or 0)
+        + int(mission.get("decisions") or 0)
+        + int(mission.get("detections") or 0)
+        + int(mission.get("cloudtrail_events") or 0)
+        for mission in safe_list(missions_data, "missions")
+        if isinstance(mission, dict)
+    )
+alerts_total = stats.get("alerts_total")
+if alerts_total is None:
+    alerts_total = len(alert_items)
+blocked = access.get("blocked", outcomes.get("blocked", 0))
+allowed = access.get("allowed", outcomes.get("allowed", 0))
+
+cols = st.columns(5)
 values = [
-    ("SOC EVENTS", stats.get("total", 0), "Latest 200 persisted events"),
-    ("DETECTED", outcomes.get("detected", 0), "Detection outcome"),
-    ("BLOCKED", outcomes.get("blocked", 0), "Blocked events"),
-    ("ALLOWED", outcomes.get("allowed", 0), "Allowed events"),
-    ("DETECTIONS", len(detections), "Selected mission"),
     (
-        "DECISIONS",
-        len(decisions),
-        f"{len(spans)} span(s) · selected mission",
+        "ÉVÉNEMENTS SOC",
+        soc_events,
+        "Spans + décisions + détections + CloudTrail",
+        "",
+    ),
+    (
+        "ALERTES DÉTECTÉES",
+        alerts_total,
+        "Détections M4 persistées",
+        "amber" if alerts_total else "",
+    ),
+    (
+        "ACCÈS BLOQUÉS",
+        blocked,
+        "Décisions DENY (M5 préventif)",
+        "red" if blocked else "",
+    ),
+    (
+        "ACCÈS AUTORISÉS",
+        allowed,
+        "Décisions ALLOW (M5)",
+        "green" if allowed else "",
+    ),
+    (
+        "NIVEAU DE RISQUE",
+        risk_level,
+        f"{len(detections)} détection(s) · {len(decisions)} décision(s) · {len(spans)} span(s) sur la mission",
+        risk_tone,
     ),
 ]
 
-for col, (label, value, note) in zip(cols, values):
+for col, (label, value, note, tone) in zip(cols, values):
     with col:
-        metric(label, value, note)
+        metric(label, value, note, tone)
 
 
 # ============================================================
@@ -516,10 +752,11 @@ components.html(
     build_panorama_html(
         mission_id=selected_mission,
         forensic=forensic if forensic else None,
-        alerts=safe_list(alerts_data, "alerts"),
+        alerts=alert_items,
         approvals=safe_list(approvals_data, "approvals"),
         rule_catalog=safe_list(rules_data, "rules"),
+        mission=mission_entry or None,
     ),
-    height=1520,
+    height=3100,
     scrolling=False,
 )

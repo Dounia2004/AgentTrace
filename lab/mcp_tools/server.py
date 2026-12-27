@@ -80,6 +80,11 @@ def evaluate_access(
     # Niveau inconnu tant que la chaîne d'acteurs n'est pas vérifiée.
     hop: int | None = None
 
+    audit_context: dict = {
+        "required_permissions": [tool],
+        "missing_permissions": [],
+    }
+
     def finish(
         allowed: bool,
         reason: str,
@@ -87,6 +92,24 @@ def evaluate_access(
         rule_id: str | None = None,
         evaluated_rules: list[str] | None = None,
     ) -> tuple[bool, str, str]:
+        if outcome != "ALLOW":
+            missing = list(audit_context.get("missing_permissions") or [])
+            if not missing:
+                label = (
+                    f"resource:{resource}" if rule_id == "R3"
+                    else f"action:{action}" if rule_id == "R4"
+                    else "approval:human" if rule_id == "R7"
+                    else "llm_guard:verdict" if rule_id in ("B2_LLM_GUARD", "R7")
+                    else "token:mission" if rule_id == "R1"
+                    else f"tool:{tool}"
+                )
+                missing.append(label)
+            required = list(audit_context.get("required_permissions") or [tool])
+            for item in missing:
+                if item not in required:
+                    required.append(item)
+            audit_context["missing_permissions"] = missing
+            audit_context["required_permissions"] = required
         record_decision(
             agent_id=agent_id_text,
             mission_id=mission_id,
@@ -99,11 +122,13 @@ def evaluate_access(
             rule_id=rule_id,
             reason=reason,
             evaluated_rules=evaluated_rules or [],
+            **audit_context,
         )
         return allowed, reason, outcome
 
     # B0 : baseline sans contrôles, mais avec journalisation EF-08.
     if mode == "B0":
+        audit_context["effective_permissions"] = []
         return finish(
             True,
             "B0 baseline: no gateway security controls are applied.",
@@ -127,6 +152,7 @@ def evaluate_access(
             llm_guard_allows=None,
         )
         decision = gateway_engine.evaluate(request)
+        audit_context["missing_permissions"] = ["llm_guard:verdict"]
         return finish(
             decision.outcome == "ALLOW",
             decision.reason,
@@ -147,13 +173,22 @@ def evaluate_access(
 
     # B1 : permissions statiques de l'agent.
     if mode == "B1":
+        static_permissions = list(agent.allowed_tools)
+        audit_context.update({
+            "agent_permissions": static_permissions,
+            "effective_permissions": static_permissions,
+            "required_permissions": [tool],
+            "missing_permissions": (
+                [] if tool in static_permissions else [f"tool:{tool}"]
+            ),
+        })
         request = GatewayRequest(
             mode="B1",
             ablation=ablation,
             tool=tool,
             resource=resource,
             action=action,
-            static_permissions=list(agent.allowed_tools),
+            static_permissions=static_permissions,
         )
         decision = gateway_engine.evaluate(request)
         return finish(
@@ -385,6 +420,46 @@ def evaluate_access(
         decision_reason = (
             f"{decision.reason} approval_id={approval_id}"
         )
+
+    audit_context.update({
+        "agent_permissions": list(agent.allowed_tools),
+        "effective_permissions": list(effective_permissions),
+        "parent_permissions": list(parent_permissions),
+        "delegated_permissions": list(delegated_permissions),
+        "intent_resources": list(intent_resources),
+        "intent_actions": list(intent_actions),
+        "required_permissions": [tool],
+        "missing_permissions": [],
+        "approval_status": approval_status,
+        "approval_required": bool(approval_required or sensitive_or_ambiguous),
+        "is_delegated": bool(is_delegated),
+        "delegation_depth": len(actor_chain) - 1,
+        "max_depth": max_depth,
+        "chain_valid": True,
+    })
+    if decision.outcome != "ALLOW":
+        missing = []
+        if decision.rule_id == "R2":
+            missing = [f"tool:{tool}"]
+        elif decision.rule_id == "R3":
+            missing = [f"resource:{resource}"]
+        elif decision.rule_id == "R4":
+            missing = [f"action:{action}"]
+        elif decision.rule_id == "R5":
+            missing = [
+                f"delegation:{permission}"
+                for permission in delegated_permissions
+                if permission not in parent_permissions
+            ] or [tool]
+        elif decision.rule_id == "R6":
+            missing = [f"depth:{len(actor_chain) - 1}/{max_depth}"]
+        elif decision.rule_id == "R7":
+            missing = ["approval:human"]
+        elif decision.rule_id == "R1":
+            missing = ["token:mission"]
+        elif not decision.rule_id:
+            missing = [f"tool:{tool}"]
+        audit_context["missing_permissions"] = missing
 
     return finish(
         decision.outcome == "ALLOW",
