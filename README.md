@@ -17,7 +17,7 @@ detects abusive behaviour, and reconstructs verifiable evidence for each mission
 | Execution | MCP tools (`list_resources`, `read_resource`, `write_resource`), simulated S3 resources (`cloud-sim`) and CloudTrail-format audit events (`GetObject` / `PutObject`), human approval workflow | `lab/cloud_sim/`, `lab/agents/graph.py`, `backend/app/modules/approvals/` |
 | M4 - Detection | Five Sigma rules mapped to OWASP/ATLAS (excessive permissions, unauthorized access, delegation escalation, prompt injection, expired permission reuse); mappings exposed by `/monitoring/rules` and alerts | `lab/detection/` |
 | Audit & forensics | OpenTelemetry spans, decision journal, detections and CloudTrail events persisted in PostgreSQL; mission-scoped correlation, agent-chain verification, scope incidents; optional local-LLM incident explanation (advisory only, never decides) | `lab/observability/`, `lab/audit/`, `lab/forensics/` |
-| M6 - Forensic dashboard | Read-only single-page Streamlit dashboard adapted to persisted missions: **VUE PANORAMIQUE DÉTAILLÉE** animée at the top (auto-refreshed 5-lane panoramic scene of the latest persisted mission with its replay timeline; HUD, 6-step story strip and detail/forensic panels removed) then **ÉVALUATIONS** auto-refreshed (toolbar with columns, active-filter counter, density, CSV export and search; evaluation table showing the 10 most recent missions, newest first, with score pills, tool chips, tool-status progress/percentage/count and session IDs) then **PERFORMANCE** (30-day Performance Overview dual-axis chart and four key-statistics cards). Backend data comes exclusively from the monitoring API (no direct database access) | `dashboard/app.py` (Streamlit), `dashboard/panorama.py` (panoramic data model + animated HTML), `dashboard/insights.py` (evaluation rows/search/CSV, performance overview + charts, key stats, evaluation table HTML), monitoring endpoints in `backend/app/modules/monitoring/` |
+| M6 - Forensic dashboard | Read-only single-page Streamlit dashboard adapted to persisted missions: **VUE PANORAMIQUE DÉTAILLÉE** animée at the top (auto-refreshed 5-lane panoramic scene of the latest persisted mission with its replay timeline; HUD, 6-step story strip and detail/forensic panels removed) then **ÉVALUATIONS** auto-refreshed (toolbar with columns, active-filter counter, density, CSV export and search; evaluation table showing the 10 most recent missions, newest first, with tool chips, tool-status progress/percentage/count and a Journal d'audit button that opens the A-to-Z audit report as a PDF in a new tab: Timeline, Anomalies, Agent responsable, Preuves) then **PERFORMANCE** (30-day Performance Overview dual-axis chart and four key-statistics cards). Backend data comes exclusively from the monitoring API (no direct database access) | `dashboard/app.py` (Streamlit), `dashboard/panorama.py` (panoramic data model + animated HTML), `dashboard/insights.py` (evaluation rows/search/CSV, performance overview + charts, key stats, evaluation table HTML), `dashboard/audit_pdf.py` (reportlab PDF audit report builder; bundled DejaVu fonts in `dashboard/assets/fonts/`), monitoring endpoints in `backend/app/modules/monitoring/` |
 
 Decisions are deterministic: `ALLOW` executes and is audited, `REQUIRE_APPROVAL`
 waits for a human, `DENY` blocks, logs and raises an M4 alert. The LLM never
@@ -64,7 +64,7 @@ Pandas/Plotly, Pytest.
    |---|---|---|
    | `agenttrace-api` | http://127.0.0.1:8000 (docs: `/docs`) | Runs in mode B3 with OPA at `http://opa:8181`, persists evidence to PostgreSQL |
    | `opa` | http://127.0.0.1:8181 | Loads `lab/gateway/policies/agenttrace.rego` |
-   | `agenttrace-dashboard` | http://127.0.0.1:8502 | Single-page Streamlit dashboard (auto-refreshed detailed animated panoramic view, ÉVALUATIONS table with Journal d'audit report, then PERFORMANCE overview + key statistics), auto-refresh every 2s by default, authenticated with `AGENTTRACE_MONITORING_TOKEN` |
+   | `agenttrace-dashboard` | http://127.0.0.1:8502 | Single-page Streamlit dashboard (auto-refreshed detailed animated panoramic view, ÉVALUATIONS table with Journal d'audit PDF report opened in a new tab, then PERFORMANCE overview + key statistics), auto-refresh every 2s by default, authenticated with `AGENTTRACE_MONITORING_TOKEN` |
    | `postgres` | internal only | Data volume `pgdata` (decision_log, detection_events, cloudtrail_events, otel_spans) |
 
 The API container runs with `AGENTTRACE_DEMO_MODE=true` to expose the local
@@ -116,7 +116,7 @@ level-2 decision is `ALLOW` at hop 2, CloudTrail records `GetObject` `SUCCESS`
 with no incident, and `scope_escalation_blocked` is `true` (a token exchange
 requesting wider scope is rejected). The mission becomes the latest mission
 in the dashboard: its detailed animated panoramic view appears at the top and
-its evaluation row (with the Journal d'audit report) appears in the
+its evaluation row (with the Journal d'audit PDF report button) appears in the
 evaluation table.
 
 ### Simulate ATTACK-01 from the terminal (defense demo)
@@ -200,7 +200,7 @@ order:
 | Section | Content |
 |---|---|
 | **1. VUE PANORAMIQUE DÉTAILLÉE** | Auto-refreshed animated 5-lane panoramic scene of the latest persisted mission: interactive nodes/edges lit step by step, replay timeline (`⏮ ◀ ▶/PAUSE ▶ ⏭`, slider, event ticks). No HUD, no 6-step story strip, no detail/forensic panels, no mission selector and no external refresh button |
-| **2. ÉVALUATIONS** | Auto-refreshed toolbar (COLONNES, active-filter/row counter, DENSITÉ, EXPORTER CSV, RECHERCHE) and evaluation table of the 10 most recent persisted missions (newest first) with tool chips, tool-status progress/percentage/count and a Journal d'audit column that opens the detailed A-to-Z attack report (Chaîne de délégation, Timeline, Anomalies, Agent responsable, Preuves); search and CSV export still cover the full filtered history |
+| **2. ÉVALUATIONS** | Auto-refreshed toolbar (COLONNES, active-filter/row counter, DENSITÉ, EXPORTER CSV, RECHERCHE) and evaluation table of the 10 most recent persisted missions (newest first) with tool chips, tool-status progress/percentage/count and a Journal d'audit column whose button opens the detailed A-to-Z attack report as a PDF in a new browser tab (Timeline, Anomalies, Agent responsable, Preuves); search and CSV export still cover the full filtered history |
 | **3. PERFORMANCE** | 30-day Performance Overview chart (purple proofs area, blue missions bars, green evaluations line, dual axes, legend) and four key-statistics cards |
 
 The HUD, the RÉCIT D'ATTAQUE story strip, all bottom panels (sélection,
@@ -228,27 +228,30 @@ REPLAY and INCIDENTS / FORENSICS tabs are not displayed anymore.
   green `ALLOW`, red `DENY`, amber `REQUIRE_APPROVAL`, or `Aucun outil
   utilisé`), Statut outil (progress bar, `% succès` computed as ALLOW / total
   tool decisions, cyan call-count badge, detail such as `3/3 ALLOW` or
-  `0/1 ALLOW · 1 DENY`) and Journal d'audit (`▤ GÉNÉRER LE RAPPORT A→Z`
-  button linking to `?audit=<mission_id>#journal-audit`). The former Score
-  and Session ID table columns were removed; the scoring fields remain in
-  the CSV export and performance cards.
-- **Journal d'audit (rapport détaillé de l'attaque de A à Z)** — clicking the
-  button in an evaluation row validates the mission against the persisted
-  registry, fetches `/monitoring/forensics/{mission_id}` server-side (the
-  monitoring token never reaches the browser) and renders a report below the
-  table with five numbered sections: **01 Chaîne de délégation** (M2
-  validation status, verified/unverified counts, persisted delegation graph
-  nodes/edges, observed agent chains, `delegation.create` decisions,
-  parent/child span relations), **02 Timeline** (all persisted events sorted
-  by timestamp), **03 Anomalies** (M4 alerts and detections, scope
-  deviation, denied decisions, triggered rules, unverified chains,
-  incidents), **04 Agent responsable** (M6 responsible agent, attribution
-  fact/justification/outcome, origin action) and **05 Preuves** (counts and
+  `0/1 ALLOW · 1 DENY`) and Journal d'audit (`▤ OUVRIR LE RAPPORT PDF`
+  button linking to `?report=<mission_id>` with `target="_blank"`). The former
+  Score and Session ID table columns were removed; the scoring fields remain
+  in the CSV export and performance cards.
+- **Journal d'audit (rapport PDF détaillé de l'attaque de A à Z)** — clicking
+  the `▤ OUVRIR LE RAPPORT PDF` button in an evaluation row opens a new browser
+  tab (`?report=<mission_id>`) dedicated to the report. The mission is
+  validated against the persisted registry, the forensic report and its
+  supporting data are fetched server-side (the monitoring token never reaches
+  the browser), and the PDF is generated by `dashboard/audit_pdf.py` with
+  reportlab from the persisted evidence and rendered with `st.pdf`
+  (`streamlit[pdf]`, `reportlab` in `requirements.txt`). The PDF contains four
+  numbered sections: **01 Timeline** (all persisted events sorted by
+  timestamp), **02 Anomalies** (M4 alerts and detections, scope deviation,
+  denied decisions, triggered rules, unverified chains, incidents),
+  **03 Agent responsable** (M6 responsible agent, attribution
+  fact/justification/outcome, origin action) and **04 Preuves** (counts and
   detail for OTEL spans, M5 decisions, M4 detections, CloudTrail events,
-  trace↔CloudTrail correlations, M3 approvals and incidents); a missing
-  forensic report or unknown mission shows an explicit message and
-  `✕ FERMER` returns to the table. The page scrolls to the report on open
-  and keeps auto-refreshing while it stays open.
+  trace↔CloudTrail correlations, M3 approvals and incidents). The former
+  Chaîne de délégation report section was removed. Embedded DejaVu fonts
+  (`dashboard/assets/fonts/`) keep accents and symbols rendering in the slim
+  container; the report tab is isolated from the auto-refreshed dashboard. A
+  missing token, registry error, unknown mission or unavailable forensic
+  report shows an explicit message.
 - **Scoring rules adapted to AgentTrace** — an attack scenario (`ATTACK*`)
   scores `1` when blocked (`last_outcome=DENY` or `last_access=FAILURE` or an
   M4 detection without successful access) and `0` when allowed, succeeded or
@@ -278,15 +281,17 @@ REPLAY and INCIDENTS / FORENSICS tabs are not displayed anymore.
 | 1. Detailed animated panoramic view auto-refreshes without an external button | Live fragment polls missions, alerts, approvals, rules and the latest mission forensic every 2s; the view always targets the newest persisted mission and reruns when the payload signature changes |
 | 2. Evaluation table auto-refreshes and stays compact with recent data | Same live fragment clears the cache and reruns the page when the mission signature changes; the table always shows the 10 most recent missions, newest first, and never truncates to old rows |
 | 3. Evaluation table search, scoring and export work | `build_evaluation_rows` / `filter_evaluation_rows` / `build_evaluation_csv` with ÉVALUATIONS toolbar, density, columns, search and CSV export |
-| 4. Evaluation table opens a detailed A-to-Z audit report | Journal d'audit column link (`?audit=<mission_id>#journal-audit`) renders `build_audit_report_html` from the persisted forensic report: Chaîne de délégation, Timeline, Anomalies, Agent responsable, Preuves |
+| 4. Evaluation table opens a detailed A-to-Z audit report as PDF in a new tab | Journal d'audit column link (`?report=<mission_id>`, `target="_blank"`) opens the dedicated report tab; `build_audit_report_pdf` renders a PDF from the persisted forensic report with four sections: Timeline, Anomalies, Agent responsable, Preuves (Chaîne de délégation section removed) |
 | 4. Performance overview and key statistics reflect persisted missions | PERFORMANCE 30-day dual-axis chart and four cards computed from `/monitoring/missions` evidence |
 | 5. Empty or missing evidence | Explicit absence messages (`ev-empty`, empty window message, panorama absence message), never fabricated data or fake hash-chain labels |
 
 Tests: `backend/tests/test_insights.py` covers evaluation scoring and
-filters, CSV export, table HTML and escaping, Journal d'audit report
-rendering and escaping, 30-day performance overview,
-chart/key-statistics HTML, and the AGENT TRACE STORE graph builders (kept in
-the module though no longer displayed); `backend/tests/test_panorama.py` and
+filters, CSV export, table HTML and escaping, Journal d'audit link and
+escaping, 30-day performance overview, chart/key-statistics HTML, and the
+AGENT TRACE STORE graph builders (kept in the module though no longer
+displayed); `backend/tests/test_audit_pdf.py` covers the four-section PDF
+report data, absence of the Chaîne de délégation section, empty evidence,
+untrusted-value escaping and PDF byte generation; `backend/tests/test_panorama.py` and
 `backend/tests/test_soc_model.py` cover the panoramic data model and animated
 scene builders rendered at the top of the dashboard; `backend/tests/test_monitoring.py`
 covers the monitoring API.
@@ -340,8 +345,9 @@ proposal becomes `REQUIRES_HUMAN_APPROVAL`.
 
 - `backend/tests/` - identity, tokens, delegation, token exchange, intent,
   approvals, missions, monitoring API, security, the panoramic scene
-  builder/timeline (`backend/tests/test_panorama.py`) and the dashboard
-  insights/evaluation/trace-graph builders (`backend/tests/test_insights.py`).
+  builder/timeline (`backend/tests/test_panorama.py`), the dashboard
+  insights/evaluation/trace-graph builders (`backend/tests/test_insights.py`)
+  and the PDF audit report builder (`backend/tests/test_audit_pdf.py`).
 - `lab/tests/` - gateway, OPA parity, MCP server, attack scenarios, evaluation
   profiles, detection, audit, forensics, tracing and correlation.
 - The B3 tests call the real OPA service (`OPA_URL`, default
