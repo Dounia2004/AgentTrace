@@ -18,18 +18,15 @@ from insights import (
     COLUMNS_ESSENTIAL,
     DENSITY_COMPACT,
     DENSITY_COMFORT,
-    build_agent_trace_graph,
     build_evaluation_csv,
     build_evaluation_rows,
     build_evaluations_table_html,
     build_key_stats_html,
     build_performance_html,
     build_performance_overview,
-    build_trace_graph_html,
     filter_evaluation_rows,
 )
-from panorama import build_panorama_data
-from soc_model import agents_inventory, forensic_sections, normalize_timeline
+from panorama import build_panorama_data, build_panorama_html
 
 
 # ============================================================
@@ -37,7 +34,7 @@ from soc_model import agents_inventory, forensic_sections, normalize_timeline
 # ============================================================
 
 st.set_page_config(
-    page_title="AgentTrace | Agent Trace · Évaluations · Performance",
+    page_title="AgentTrace | Panorama · Évaluations · Performance",
     page_icon="◈",
     layout="wide",
     initial_sidebar_state="collapsed",
@@ -553,28 +550,6 @@ panorama_data = build_panorama_data(
     safe_list(rules_data, "rules"),
     mission_entry,
 )
-timeline = normalize_timeline(
-    panorama_data,
-    forensic=forensic_data,
-    mission_id=selected_mission,
-)
-agents = agents_inventory(
-    panorama_data,
-    forensic=forensic_data,
-    mission_id=selected_mission,
-)
-forensic_view = forensic_sections(
-    forensic_data,
-    panorama_data,
-    selected_mission,
-)
-trace_graph = build_agent_trace_graph(
-    panorama_data,
-    forensic_view=forensic_view,
-    agents=agents,
-    timeline=timeline,
-    mission=mission_entry,
-)
 
 st.session_state["live_signature"] = live_signature(
     missions_data,
@@ -594,7 +569,7 @@ st.markdown(
     <div class="topline">
       <div>
         <div class="brand">AGENT<span>TRACE</span></div>
-        <div class="eyebrow">AGENT TRACE · ÉVALUATIONS · PERFORMANCE</div>
+        <div class="eyebrow">VUE PANORAMIQUE · ÉVALUATIONS · PERFORMANCE</div>
       </div>
       <div style="text-align:right">
         <span class="status status-green">READ-ONLY CONSOLE</span>
@@ -670,18 +645,19 @@ if missions_error:
 
 
 # ============================================================
-# AGENT TRACE STORE — auto-refreshed panoramic trace graph
+# PANORAMA — auto-refreshed detailed animated panoramic view
 # ============================================================
 
-def render_trace_graph(trace_graph, selected_mission, forensic_error):
+def render_panorama(panorama_data, selected_mission, forensic_error):
     st.markdown(
-        '<div class="section-title">AGENT TRACE STORE · QUI A AGI, QUAND, ET CE QUI A ÉTÉ ÉMIS</div>',
+        '<div class="section-title">VISUALISATION PANORAMIQUE DÉTAILLÉE · 5 COUCHES '
+        '(CLIQUER SUR UN NŒUD, UNE CONNEXION, UNE ÉTAPE OU UN ÉVÉNEMENT)</div>',
         unsafe_allow_html=True,
     )
     if not selected_mission:
         st.info(
-            "Aucune mission persistée : le graphe AGENT TRACE STORE "
-            "apparaîtra dès la première mission enregistrée."
+            "Aucune mission avec preuve persistée disponible : "
+            "la vue panoramique apparaîtra dès la première mission enregistrée."
         )
         return
     if forensic_error:
@@ -689,8 +665,8 @@ def render_trace_graph(trace_graph, selected_mission, forensic_error):
             f"Rapport forensic indisponible pour {selected_mission} : {forensic_error}"
         )
     components.html(
-        build_trace_graph_html(trace_graph),
-        height=620,
+        build_panorama_html(data=panorama_data),
+        height=3100,
         scrolling=False,
     )
 
@@ -793,7 +769,7 @@ def render_performance(missions_data):
 # SINGLE PAGE — AGENT TRACE STORE, ÉVALUATIONS THEN PERFORMANCE
 # ============================================================
 
-render_trace_graph(trace_graph, selected_mission, forensic_error)
+render_panorama(panorama_data, selected_mission, forensic_error)
 
 render_evaluations(missions_data)
 
