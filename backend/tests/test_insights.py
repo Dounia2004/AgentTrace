@@ -19,6 +19,7 @@ from dashboard.insights import (
     TOOL_ALL,
     TOOL_NONE,
     build_agent_trace_graph,
+    build_audit_report_html,
     build_evaluation_csv,
     build_evaluation_rows,
     build_evaluations_table_html,
@@ -336,7 +337,9 @@ def test_evaluation_csv_and_table_render_real_links_and_escape_html():
         rows, columns_mode=COLUMNS_ALL, density=DENSITY_COMFORT, total_rows=len(rows)
     )
     assert "Horodatage" in html
-    assert "Session ID" in html
+    assert "Journal d&#x27;audit" in html
+    assert "Session ID" not in html
+    assert "Score" not in html
     assert "Statut outil" in html
     assert "Actions" not in html
     assert "density-comfort" in html
@@ -345,6 +348,10 @@ def test_evaluation_csv_and_table_render_real_links_and_escape_html():
     assert "ev-chip-red" in html
     assert "ev-chip-amber" in html
     assert "ev-table-empty" not in html
+    assert 'href="?audit=legit-chain#journal-audit"' in html
+    assert "ev-audit-btn" in html
+    assert "GÉNÉRER LE RAPPORT A→Z" in html
+    assert html.count("ev-audit-btn") == len(rows)
 
     essential = build_evaluations_table_html(
         rows, columns_mode=COLUMNS_ESSENTIAL, density="Compacte", total_rows=len(rows)
@@ -352,18 +359,135 @@ def test_evaluation_csv_and_table_render_real_links_and_escape_html():
     assert "Essais" not in essential
     assert "Outils évalués" not in essential
     assert "Statut outil" in essential
+    assert "Journal d&#x27;audit" in essential
+    assert "ev-audit-btn" in essential
     assert "density-compact" in essential
 
     empty = build_evaluations_table_html([], total_rows=len(rows))
     assert "ev-empty" in empty
     assert "Aucune évaluation ne correspond" in empty
+    assert "ev-audit-btn" not in empty
 
     tricky_rows = [dict(rows[0], missionId='x" onclick="alert(1)', name="<b>nom</b>")]
     escaped = build_evaluations_table_html(tricky_rows)
     assert "<b>nom</b>" not in escaped
     assert "&lt;b&gt;nom&lt;/b&gt;" in escaped
     assert 'onclick="alert(1)"' not in escaped
-    assert "x&quot; onclick=&quot;alert(1)" in escaped
+    assert "x%22%20onclick%3D%22alert%281%29" in escaped
+
+
+def _section_order(html):
+    titles = [
+        "CHAÎNE DE DÉLÉGATION",
+        "TIMELINE",
+        "ANOMALIES",
+        "AGENT RESPONSABLE",
+        "PREUVES",
+    ]
+    return [html.index(f"<h3>{title}</h3>") for title in titles]
+
+
+def test_audit_report_renders_five_sections_from_persisted_evidence():
+    forensic = attack_forensic()
+    alerts = [{
+        "mission_id": "attack-demo",
+        "event_id": "event-deny",
+        "severity": "high",
+        "sigma_rules": [{"rule_name": "AgentTrace - Unauthorized Resource Access"}],
+    }]
+    approvals = [{
+        "mission_id": "attack-demo",
+        "approval_id": "ap-1",
+        "status": "PENDING",
+        "tool": "read_resource",
+        "action": "read",
+        "resource": "confidentiel.txt",
+        "user_request": "lire rapport_public.txt",
+        "created_at": "2026-12-26T21:00:00+00:00",
+        "reason": "hors périmètre",
+    }]
+    pano = build_panorama_data("attack-demo", forensic, alerts, approvals, [])
+    html = build_audit_report_html(pano, forensic, approvals)
+
+    assert 'id="journal-audit"' in html
+    assert "JOURNAL D'AUDIT" in html
+    assert 'Mission <span class="au-mono">attack-demo</span>' in html
+    assert 'class="au-close" href="?"' in html
+    positions = _section_order(html)
+    assert positions == sorted(positions)
+    assert html.count("<h3>") == 5
+    for number in ("01", "02", "03", "04", "05"):
+        assert f'<span class="au-card-num">{number}</span>' in html
+
+    # Decision band and responsible agent come from persisted evidence.
+    assert "M5 · DENY" in html
+    assert "R3" in html
+    assert "confidentiel.txt" in html
+    assert "agent:root" in html
+    assert "RESPONSABLE" in html
+    assert "AgentTrace - Unauthorized Resource Access" in html
+    assert "RESOURCE_ACCESS_DENIED" in html
+    assert "GetObject" in html
+    assert "FAILURE" in html
+    assert "ap-1" in html
+    assert "M3" in html
+
+
+def test_audit_report_chain_mission_shows_delegation_graph_and_anomalies_empty():
+    forensic = chain_forensic()
+    pano = build_panorama_data("chain-demo", forensic, [], [], [])
+    html = build_audit_report_html(pano, forensic, [])
+
+    assert html.count("<h3>") == 5
+    assert "CHAÎNE VÉRIFIÉE" in html
+    assert "m2-root" in html
+    assert "root → hop" in html
+    assert "hop → leaf" in html
+    assert "delegation.create" in html
+    assert "M2-DELEGATION-CHAIN" in html
+    assert "Aucune anomalie persistée" in html
+    assert "Aucun agent responsable identifié par M6" in html
+
+
+def test_audit_report_handles_empty_evidence_and_escapes_untrusted_values():
+    empty_pano = build_panorama_data("empty-mission", {}, [], [], [])
+    empty_html = build_audit_report_html(empty_pano, {}, [])
+    assert empty_html.count("<h3>") == 5
+    assert "Aucun span OTEL persisté" in empty_html
+    assert "Aucun agent responsable identifié par M6" in empty_html
+    assert build_audit_report_html(None, None, None) == ""
+
+    forensic = chain_forensic()
+    forensic["spans"] = [
+        dict(
+            forensic["spans"][0],
+            name="<img src=x onerror=alert(1)>",
+            agent_id="agent:<b>x</b>",
+        )
+    ]
+    forensic["decisions"] = [
+        dict(
+            forensic["decisions"][0],
+            tool="<script>alert(2)</script>",
+            reason="<b>raison</b>",
+        )
+    ]
+    approvals = [{
+        "mission_id": "chain-demo",
+        "approval_id": "ap-x",
+        "status": "PENDING",
+        "reason": "<i>approval</i>",
+    }]
+    pano = build_panorama_data("chain-demo", forensic, [], approvals, [])
+    html = build_audit_report_html(pano, forensic, approvals)
+    assert "<script>alert(2)</script>" not in html
+    assert "<img src=x" not in html
+    assert "<b>raison</b>" not in html
+    assert "<i>approval</i>" not in html
+    assert "&lt;script&gt;alert(2)&lt;/script&gt;" in html
+    assert "&lt;img src=x onerror=alert(1)&gt;" in html
+    assert "&lt;b&gt;raison&lt;/b&gt;" in html
+    assert "&lt;i&gt;approval&lt;/i&gt;" in html
 
 
 def test_performance_overview_builds_thirty_day_window_and_key_stats():

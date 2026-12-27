@@ -18,6 +18,7 @@ from insights import (
     COLUMNS_ESSENTIAL,
     DENSITY_COMPACT,
     DENSITY_COMFORT,
+    build_audit_report_html,
     build_evaluation_csv,
     build_evaluation_rows,
     build_evaluations_table_html,
@@ -308,7 +309,7 @@ st.markdown(
     }
     .ev-table-wrap.density-compact td { padding: 8px 12px; }
     .ev-table-wrap.density-comfort td { padding: 14px 12px; }
-    .ev-ts, .ev-session {
+    .ev-ts {
         color: #95a1ae !important;
         font-family: 'IBM Plex Mono', monospace;
         font-size: 9.5px;
@@ -339,24 +340,36 @@ st.markdown(
         color: #cfd6de;
         text-align: center;
     }
-    .ev-score-cell { text-align: center; }
-    .ev-score {
+    .ev-audit-cell { min-width: 230px; }
+    .ev-audit-btn {
         display: inline-flex;
         align-items: center;
-        justify-content: center;
-        min-width: 26px;
-        height: 22px;
-        border-radius: 999px;
-        border: 1px solid #3a4654;
-        background: #0d1116;
-        color: #84909c;
+        gap: 6px;
+        padding: 7px 10px;
+        border-radius: 6px;
+        border: 1px solid #725528;
+        background: #1a1610;
+        color: #e5a542;
         font-family: 'IBM Plex Mono', monospace;
-        font-size: 10.5px;
+        font-size: 9px;
         font-weight: 700;
+        letter-spacing: .7px;
+        text-decoration: none;
+        white-space: nowrap;
+        transition: background .12s ease, border-color .12s ease, color .12s ease;
     }
-    .ev-score-green { color: #52bd8b; border-color: #285b45; background: #0f1815; }
-    .ev-score-red { color: #e16b6b; border-color: #663b3b; background: #1a1113; }
-    .ev-score-idle { color: #84909c; border-color: #29313a; background: #0d1116; }
+    .ev-audit-btn:hover {
+        background: #e5a542;
+        border-color: #e5a542;
+        color: #17120a;
+        text-decoration: none;
+    }
+    .ev-audit-sub {
+        color: #6f7b88;
+        font-size: 8.5px;
+        margin-top: 4px;
+        white-space: nowrap;
+    }
     .ev-tools { white-space: normal; }
     .ev-chip {
         display: inline-block;
@@ -441,6 +454,393 @@ st.markdown(
         font-size: 8.5px;
         letter-spacing: .3px;
         padding: 7px 2px 0 2px;
+    }
+
+    .au-panel {
+        background: #0d1116;
+        border: 1px solid #29313a;
+        border-radius: 10px;
+        padding: 16px 18px 18px 18px;
+        margin-top: 14px;
+    }
+    .au-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        gap: 14px;
+    }
+    .au-eyebrow {
+        color: #e5a542;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 9.5px;
+        font-weight: 700;
+        letter-spacing: 1.3px;
+    }
+    .au-title {
+        color: #e6e9ed;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 14px;
+        font-weight: 700;
+        margin-top: 5px;
+    }
+    .au-window {
+        color: #6f7b88;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 8.5px;
+        letter-spacing: .4px;
+        margin-top: 6px;
+    }
+    .au-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 8px;
+    }
+    .au-close {
+        flex: 0 0 auto;
+        display: inline-flex;
+        align-items: center;
+        padding: 6px 9px;
+        border-radius: 5px;
+        border: 1px solid #3a4654;
+        background: #151b21;
+        color: #9aa5b1;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 8.5px;
+        font-weight: 700;
+        letter-spacing: .6px;
+        text-decoration: none;
+        white-space: nowrap;
+    }
+    .au-close:hover {
+        color: #e6e9ed;
+        border-color: #e5a542;
+        text-decoration: none;
+    }
+    .au-decision {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px 12px;
+        background: #101419;
+        border: 1px solid #29313a;
+        border-left: 3px solid #e5a542;
+        border-radius: 8px;
+        padding: 10px 14px;
+        margin-top: 12px;
+        font-size: 11px;
+        color: #cfd6de;
+    }
+    .au-decision-text b { color: #e6e9ed; }
+    .au-decision-reason {
+        flex-basis: 100%;
+        color: #84909c;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 9px;
+    }
+    .au-sections {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        margin-top: 12px;
+    }
+    .au-card {
+        background: #101419;
+        border: 1px solid #29313a;
+        border-radius: 10px;
+        padding: 14px 16px;
+    }
+    .au-card-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 9px;
+        border-bottom: 1px solid #1e2730;
+        padding-bottom: 9px;
+    }
+    .au-card-num {
+        width: 24px;
+        height: 24px;
+        border-radius: 50%;
+        background: #1a222c;
+        border: 1px solid #3a4654;
+        color: #e5a542;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 9px;
+        font-weight: 700;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex: 0 0 auto;
+    }
+    .au-card-head h3 {
+        margin: 0;
+        color: #e6e9ed;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 10.5px;
+        font-weight: 700;
+        letter-spacing: 1.2px;
+    }
+    .au-card-badge { margin-left: auto; }
+    .au-card-body { padding-top: 10px; }
+    .au-badge {
+        display: inline-flex;
+        align-items: center;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 8.5px;
+        font-weight: 700;
+        letter-spacing: .5px;
+        padding: 3px 7px;
+        border-radius: 4px;
+        border: 1px solid #3a4654;
+        background: #151b21;
+        color: #9aa5b1;
+        white-space: nowrap;
+    }
+    .au-badge.au-tone-ok { color: #52bd8b; border-color: #285b45; background: #0f1815; }
+    .au-badge.au-tone-bad { color: #e16b6b; border-color: #663b3b; background: #1a1113; }
+    .au-badge.au-tone-warn { color: #e5a542; border-color: #725528; background: #1a1610; }
+    .au-badge.au-tone-info { color: #6e9ed6; border-color: #2f4a68; background: #0f151d; }
+    .au-sub {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        color: #84909c;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 8.5px;
+        letter-spacing: .9px;
+        text-transform: uppercase;
+        margin: 12px 0 6px 0;
+        padding-top: 8px;
+        border-top: 1px dashed #1e2730;
+    }
+    .au-card-body > .au-sub:first-child {
+        margin-top: 0;
+        padding-top: 0;
+        border-top: none;
+    }
+    .au-count {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 20px;
+        height: 18px;
+        padding: 0 5px;
+        border-radius: 4px;
+        background: #1a222c;
+        border: 1px solid #3a4654;
+        color: #cfd6de;
+        font-size: 8.5px;
+    }
+    .au-empty {
+        color: #71808e;
+        font-size: 10.5px;
+        font-style: italic;
+        padding: 4px 0;
+    }
+    .au-item {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+        padding: 5px 0;
+        border-bottom: 1px solid #1a2129;
+        font-size: 10.5px;
+        color: #cfd6de;
+    }
+    .au-item:last-child { border-bottom: none; }
+    .au-dim { color: #84909c; font-size: 9.5px; }
+    .au-mono { font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; }
+    .au-node-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin: 2px 0 4px 0;
+    }
+    .au-node-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 5px 8px;
+        border-radius: 5px;
+        border: 1px solid #2f3b47;
+        background: #0d1116;
+        color: #e6e9ed;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 9px;
+    }
+    .au-root {
+        padding: 1px 4px;
+        border-radius: 3px;
+        border: 1px solid #725528;
+        color: #e5a542;
+        font-size: 7.5px;
+        letter-spacing: .5px;
+    }
+    .au-kv {
+        display: grid;
+        grid-template-columns: 130px minmax(0, 1fr);
+        gap: 8px;
+        padding: 5px 0;
+        border-bottom: 1px solid #1a2129;
+        font-size: 10.5px;
+    }
+    .au-kv:last-child { border-bottom: none; }
+    .au-k {
+        color: #84909c;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 8.5px;
+        letter-spacing: .8px;
+        text-transform: uppercase;
+        padding-top: 1px;
+    }
+    .au-v {
+        color: #cfd6de;
+        min-width: 0;
+        overflow-wrap: anywhere;
+    }
+    .au-agent {
+        background: #0d1116;
+        border: 1px solid #29313a;
+        border-left: 3px solid #e16b6b;
+        border-radius: 8px;
+        padding: 10px 12px;
+    }
+    .au-agent-name {
+        color: #e6e9ed;
+        font-weight: 700;
+        font-size: 12px;
+        margin-bottom: 6px;
+    }
+    .au-tl-item {
+        display: grid;
+        grid-template-columns: 96px 14px minmax(0, 1fr);
+        gap: 10px;
+        padding: 5px 0;
+    }
+    .au-tl-time {
+        color: #95a1ae;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 9px;
+        white-space: nowrap;
+        padding-top: 2px;
+    }
+    .au-tl-dot {
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        margin: 4px auto 0 auto;
+        background: #4a5868;
+        box-shadow: 0 0 0 3px #101419;
+    }
+    .au-tl-ok { background: #52bd8b; }
+    .au-tl-bad { background: #e16b6b; }
+    .au-tl-warn { background: #e5a542; }
+    .au-tl-info { background: #6e9ed6; }
+    .au-tl-body {
+        border-left: 1px solid #1e2730;
+        padding: 0 0 8px 10px;
+        margin-left: -10px;
+        min-width: 0;
+    }
+    .au-tl-item:last-child .au-tl-body {
+        border-left-color: transparent;
+        padding-bottom: 0;
+    }
+    .au-tl-top {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 7px;
+    }
+    .au-tl-kind {
+        padding: 1px 5px;
+        border-radius: 3px;
+        border: 1px solid #3a4654;
+        background: #151b21;
+        color: #9aa5b1;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 7.5px;
+        letter-spacing: .6px;
+    }
+    .au-tl-title {
+        color: #e6e9ed;
+        font-size: 10.5px;
+        font-weight: 600;
+    }
+    .au-tl-detail {
+        color: #84909c;
+        font-size: 9.5px;
+        margin-top: 3px;
+        overflow-wrap: anywhere;
+    }
+    .au-finding {
+        background: #0d1116;
+        border: 1px solid #29313a;
+        border-left: 3px solid #3a4654;
+        border-radius: 7px;
+        padding: 8px 10px;
+        margin-bottom: 7px;
+    }
+    .au-finding:last-child { margin-bottom: 0; }
+    .au-finding.au-tone-bad { border-left-color: #e16b6b; }
+    .au-finding.au-tone-warn { border-left-color: #e5a542; }
+    .au-finding.au-tone-info { border-left-color: #6e9ed6; }
+    .au-finding-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 7px;
+        margin-bottom: 4px;
+    }
+    .au-finding-title {
+        color: #e6e9ed;
+        font-size: 11px;
+        font-weight: 600;
+    }
+    .au-finding-line {
+        color: #aeb8c4;
+        font-size: 10px;
+        line-height: 1.45;
+        overflow-wrap: anywhere;
+    }
+    .au-finding-ids {
+        color: #6f7b88;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 8.5px;
+        margin-top: 4px;
+        overflow-wrap: anywhere;
+    }
+    .au-ev-item {
+        background: #0d1116;
+        border: 1px solid #1e2730;
+        border-radius: 6px;
+        padding: 7px 9px;
+        margin-bottom: 6px;
+    }
+    .au-ev-item:last-child { margin-bottom: 0; }
+    .au-ev-title {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+        color: #e6e9ed;
+        font-size: 10.5px;
+        font-weight: 600;
+    }
+    .au-ev-meta {
+        color: #84909c;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 8.5px;
+        line-height: 1.5;
+        margin-top: 3px;
+        overflow-wrap: anywhere;
+    }
+    @media (max-width: 900px) {
+        .au-kv { grid-template-columns: 1fr; gap: 2px; }
+        .au-tl-item { grid-template-columns: 74px 12px minmax(0, 1fr); }
+        .au-card-badge { margin-left: 0; }
     }
     </style>
     """,
@@ -551,6 +951,47 @@ panorama_data = build_panorama_data(
     safe_list(rules_data, "rules"),
     mission_entry,
 )
+
+raw_audit_param = st.query_params.get("audit")
+if isinstance(raw_audit_param, (list, tuple)):
+    raw_audit_param = raw_audit_param[0] if raw_audit_param else None
+audit_requested = (
+    raw_audit_param.strip() if isinstance(raw_audit_param, str) else ""
+)
+audit_mission = audit_requested if audit_requested in mission_ids else None
+audit_error = None
+audit_report_html = ""
+if audit_requested and not audit_mission:
+    audit_error = f"Mission introuvable dans le registre : {audit_requested}"
+elif audit_mission:
+    if audit_mission == selected_mission:
+        audit_forensic_raw, audit_forensic_error = forensic_raw, forensic_error
+    else:
+        audit_forensic_raw, audit_forensic_error = api_get(
+            f"/monitoring/forensics/{audit_mission}"
+        )
+    if audit_forensic_error:
+        audit_error = (
+            f"Rapport forensic indisponible pour {audit_mission} : "
+            f"{audit_forensic_error}"
+        )
+    else:
+        audit_forensic = as_dict(audit_forensic_raw)
+        audit_panorama = build_panorama_data(
+            audit_mission,
+            audit_forensic,
+            safe_list(alerts_data, "alerts"),
+            safe_list(approvals_data, "approvals"),
+            safe_list(rules_data, "rules"),
+            selected_mission_entry(missions_data, audit_mission),
+        )
+        audit_report_html = build_audit_report_html(
+            audit_panorama,
+            audit_forensic,
+            safe_list(approvals_data, "approvals"),
+        )
+if not audit_mission:
+    st.session_state.pop("audit_scrolled", None)
 
 st.session_state["live_signature"] = live_signature(
     missions_data,
@@ -675,7 +1116,12 @@ def render_panorama(panorama_data, selected_mission, forensic_error):
 # ÉVALUATIONS — auto-refreshed toolbar and evaluation table
 # ============================================================
 
-def render_evaluations(missions_data):
+def render_evaluations(
+    missions_data,
+    audit_mission=None,
+    audit_report_html="",
+    audit_error=None,
+):
     mission_items = [
         item for item in safe_list(missions_data, "missions")
         if isinstance(item, dict)
@@ -743,6 +1189,31 @@ def render_evaluations(missions_data):
         ),
         unsafe_allow_html=True,
     )
+    if audit_error:
+        st.warning(audit_error)
+    elif audit_report_html:
+        st.markdown(audit_report_html, unsafe_allow_html=True)
+        if st.session_state.get("audit_scrolled") != audit_mission:
+            st.session_state["audit_scrolled"] = audit_mission
+            components.html(
+                """
+                <script>
+                (function () {
+                  var delays = [120, 450, 900, 1600];
+                  delays.forEach(function (delay) {
+                    setTimeout(function () {
+                      try {
+                        var el = window.parent.document.getElementById('journal-audit');
+                        if (el) el.scrollIntoView({behavior: 'auto', block: 'start'});
+                      } catch (err) {}
+                    }, delay);
+                  });
+                })();
+                </script>
+                """,
+                height=0,
+                scrolling=False,
+            )
 
 
 # ============================================================
@@ -779,6 +1250,11 @@ def render_performance(missions_data):
 
 render_panorama(panorama_data, selected_mission, forensic_error)
 
-render_evaluations(missions_data)
+render_evaluations(
+    missions_data,
+    audit_mission=audit_mission,
+    audit_report_html=audit_report_html,
+    audit_error=audit_error,
+)
 
 render_performance(missions_data)
