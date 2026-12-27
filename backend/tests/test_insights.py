@@ -338,13 +338,12 @@ def test_evaluation_csv_and_table_render_real_links_and_escape_html():
     assert "Horodatage" in html
     assert "Session ID" in html
     assert "Statut outil" in html
-    assert "Actions" in html
+    assert "Actions" not in html
     assert "density-comfort" in html
     assert "Aucun outil utilisé" in html
     assert "ev-chip-green" in html
     assert "ev-chip-red" in html
     assert "ev-chip-amber" in html
-    assert "?mission=legit-chain&amp;view=graph" in html
     assert "ev-table-empty" not in html
 
     essential = build_evaluations_table_html(
@@ -365,7 +364,6 @@ def test_evaluation_csv_and_table_render_real_links_and_escape_html():
     assert "&lt;b&gt;nom&lt;/b&gt;" in escaped
     assert 'onclick="alert(1)"' not in escaped
     assert "x&quot; onclick=&quot;alert(1)" in escaped
-    assert "?mission=x%22+onclick%3D%22alert%281%29&amp;view=graph" in escaped
 
 
 def test_performance_overview_builds_thirty_day_window_and_key_stats():

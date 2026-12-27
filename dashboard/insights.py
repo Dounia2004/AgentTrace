@@ -10,7 +10,6 @@ import io
 from datetime import date, datetime, timedelta, timezone
 from html import escape
 from math import ceil, floor, log10
-from urllib.parse import urlencode
 
 
 MISSION_ALL = "Toutes"
@@ -1460,7 +1459,6 @@ def build_evaluations_table_html(
         ("tools", "Outils évalués"),
         ("toolStatus", "Statut outil"),
         ("session", "Session ID"),
-        ("actions", "Actions"),
     ]
     if essential:
         headers = [
@@ -1470,7 +1468,6 @@ def build_evaluations_table_html(
     body = []
     for row in rows:
         mission_id = _str(row.get("missionId"))
-        quote = urlencode({"mission": mission_id, "view": "graph"})
         cells = []
         for key, _label in headers:
             if key == "timestamp":
@@ -1545,25 +1542,18 @@ def build_evaluations_table_html(
                 )
             elif key == "session":
                 cells.append(f'<td class="ev-session">{_e(mission_id)}</td>')
-            elif key == "actions":
-                cells.append(
-                    '<td class="ev-actions">'
-                    f'<a class="ev-action ev-action-primary" '
-                    f'href="?{escape(quote)}">Voir</a>'
-                    '</td>'
-                )
         body.append(f'<tr>{"".join(cells)}</tr>')
     if not body:
         empty = (
-            '<div class="ev-empty">Aucune évaluation ne correspond aux filtres '
-            'sélectionnés. Utilise RÉINITIALISER pour afficher toutes les missions.</div>'
+            '<div class="ev-empty">Aucune évaluation ne correspond à la recherche. '
+            'Efface le champ RECHERCHE pour afficher toutes les missions.</div>'
         )
     else:
         empty = ''
     total = len(rows) if total_rows is None else _int(total_rows)
     footer = (
         f'<div class="ev-table-footer">{len(rows)} évaluation(s) affichée(s) '
-        f'sur {total} · Voir ouvre AGENT TRACE pour la mission</div>'
+        f'sur {total}</div>'
     )
     return (
         f'<div class="ev-table-wrap {density_class}">'
