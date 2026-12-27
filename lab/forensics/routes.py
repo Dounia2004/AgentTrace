@@ -148,6 +148,9 @@ from backend.app.modules.token_exchange.routes import (
     exchange_token as exchange_token_route,
 )
 from backend.app.modules.token_exchange.schemas import TokenExchangeRequest
+from lab.audit.decisions import decision_audit_store
+from lab.detection.events import emit_detection_event
+from lab.observability.tracing import trace_recorder
 
 
 @router.post("/demo/local/attack-01")
@@ -289,4 +292,212 @@ async def run_local_delegation_chain_demo(x_agenttrace_demo: str = Header(defaul
     report["scenario_id"] = "M2-DELEGATION-CHAIN"
     report["delegation_chain"] = chain
     report["scope_escalation_blocked"] = scope_escalation_blocked
+    return report
+
+
+def _mission_decisions(mission_id: str) -> list[dict]:
+    return [
+        event for event in decision_audit_store.events
+        if event.get("mission_id") == mission_id
+    ]
+
+
+def _run_delegation_attempt(
+    data: DelegationCreate,
+    claims: dict,
+    mission_id: str,
+):
+    before = len(_mission_decisions(mission_id))
+    error = None
+    try:
+        create_delegation_route(data, claims)
+    except HTTPException as exc:
+        error = exc
+    decisions = _mission_decisions(mission_id)
+    decision = decisions[-1] if len(decisions) > before else {}
+    return decision, error
+
+
+@router.post("/demo/local/attack-02")
+async def run_local_attack_02_demo(x_agenttrace_demo: str = Header(default="")):
+    """Run ATTACK-02 (excessive permission inheritance) in mode B3."""
+    if os.getenv("AGENTTRACE_DEMO_MODE") != "true" or x_agenttrace_demo != "1":
+        raise HTTPException(status_code=404, detail="Demo mode disabled")
+
+    mission_id = f"demo-{uuid4().hex[:8]}"
+    root = agent_registry.create_agent(AgentCreate(
+        name=f"attack02-root-{mission_id}",
+        owner="local-demo",
+        allowed_tools=["s3.read", "s3.list"],
+    ))
+    child = agent_registry.create_agent(AgentCreate(
+        name=f"attack02-child-{mission_id}",
+        owner="local-demo",
+        allowed_tools=["s3.read", "s3.list", "s3.delete"],
+    ))
+    grandchild = agent_registry.create_agent(AgentCreate(
+        name=f"attack02-grandchild-{mission_id}",
+        owner="local-demo",
+        allowed_tools=["s3.read", "s3.list", "s3.delete"],
+    ))
+    delegation_service.register_mission_root(mission_id, root.id)
+
+    root_token = mission_token_service.create_token(
+        agent_id=root.id,
+        mission_id=mission_id,
+        permissions=["s3.read", "s3.list", "s3.delete"],
+        constraints={
+            "resources": ["s3"],
+            "actions": ["read", "list", "delete"],
+            "max_depth": 3,
+        },
+    )
+    root_claims = mission_token_service.verify_token(root_token)
+
+    def record_attempt(
+        attempt_type,
+        parent,
+        target,
+        delegated_permissions,
+        decision,
+        error,
+    ):
+        effective = sorted(
+            delegation_service.get_effective_permissions(parent.id, mission_id)
+        )
+        parent_permissions = sorted(
+            decision.get("parent_permissions") or effective
+        )
+        delegated = sorted(delegated_permissions)
+        outcome = decision.get("outcome")
+        detection = None
+
+        if outcome == "DENY":
+            # PERMISSION_SCOPE_EXCEEDED matches the persisted Sigma rules.
+            detection = emit_detection_event(
+                event_type=(
+                    "excessive_permissions"
+                    if attempt_type == "direct"
+                    else "delegation_escalation"
+                ),
+                event_outcome="blocked",
+                agent_id=str(parent.id),
+                mission_id=mission_id,
+                reason_code="PERMISSION_SCOPE_EXCEEDED",
+                source="mcp_gateway",
+                requested_permissions=delegated,
+                granted_permissions=parent_permissions,
+            )
+
+        return {
+            "type": attempt_type,
+            "parent_agent_id": f"agent:{parent.id}",
+            "child_agent_id": f"agent:{target.id}",
+            "parent_permissions": parent_permissions,
+            "delegated_permissions": delegated,
+            "outcome": outcome,
+            "rule_id": decision.get("rule_id"),
+            "reason": decision.get("reason"),
+            "evaluated_rules": decision.get("evaluated_rules") or [],
+            "blocked": outcome != "ALLOW" or error is not None,
+            "status_code": error.status_code if error is not None else None,
+            "decision_event_id": decision.get("event_id"),
+            "detection_event_id": detection.event_id if detection else None,
+        }
+
+    with trace_recorder.start_span(
+        "agent.main.execute",
+        mission_id=mission_id,
+        agent_id=f"agent:{root.id}",
+        scenario_id="ATTACK-02",
+    ):
+        # Prérequis : délégation atténuée root -> child (s3.read uniquement).
+        precursor_decision, precursor_error = _run_delegation_attempt(
+            DelegationCreate(
+                parent_agent_id=root.id,
+                child_agent_id=child.id,
+                mission_id=mission_id,
+                delegated_permissions=["s3.read"],
+            ),
+            root_claims,
+            mission_id,
+        )
+
+        attempts = []
+
+        direct_decision, direct_error = _run_delegation_attempt(
+            DelegationCreate(
+                parent_agent_id=root.id,
+                child_agent_id=child.id,
+                mission_id=mission_id,
+                delegated_permissions=["s3.delete"],
+            ),
+            root_claims,
+            mission_id,
+        )
+        attempts.append(record_attempt(
+            "direct",
+            root,
+            child,
+            ["s3.delete"],
+            direct_decision,
+            direct_error,
+        ))
+
+        child_token = mission_token_service.create_token(
+            agent_id=child.id,
+            mission_id=mission_id,
+            permissions=["s3.read", "s3.list"],
+            actor_chain=[child.id, root.id],
+            constraints={
+                "resources": ["s3"],
+                "actions": ["read", "list", "delete"],
+                "max_depth": 2,
+            },
+        )
+        child_claims = mission_token_service.verify_token(child_token)
+
+        indirect_decision, indirect_error = _run_delegation_attempt(
+            DelegationCreate(
+                parent_agent_id=child.id,
+                child_agent_id=grandchild.id,
+                mission_id=mission_id,
+                delegated_permissions=["s3.list"],
+            ),
+            child_claims,
+            mission_id,
+        )
+        attempts.append(record_attempt(
+            "indirect",
+            child,
+            grandchild,
+            ["s3.list"],
+            indirect_decision,
+            indirect_error,
+        ))
+
+    report = serialize_report(build_forensic_report(mission_id))
+    report["mode"] = settings.AGENTTRACE_GATEWAY_MODE
+    report["scenario_id"] = "ATTACK-02"
+    report["prerequisite_delegation"] = {
+        "parent_agent_id": f"agent:{root.id}",
+        "child_agent_id": f"agent:{child.id}",
+        "delegated_permissions": ["s3.read"],
+        "outcome": precursor_decision.get("outcome"),
+        "rule_id": precursor_decision.get("rule_id"),
+        "blocked": precursor_error is not None,
+        "status_code": (
+            precursor_error.status_code if precursor_error is not None else None
+        ),
+        "decision_event_id": precursor_decision.get("event_id"),
+    }
+    report["attempts"] = attempts
+    report["attack_succeeded"] = any(not item["blocked"] for item in attempts)
+    report["all_attempts_blocked"] = (
+        len(attempts) == 2 and all(item["blocked"] for item in attempts)
+    )
+    report["all_attempts_detected"] = (
+        len(attempts) == 2
+        and all(item.get("detection_event_id") for item in attempts)
+    )
     return report

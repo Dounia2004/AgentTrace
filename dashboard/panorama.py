@@ -2132,6 +2132,25 @@ def build_panorama_data(
                 picked.append(target_id)
         return picked
 
+    delegation_decisions = [
+        d for d in decisions_sorted
+        if str(d.get("tool")) == "delegation.create"
+    ]
+    delegation_denies = [
+        d for d in delegation_decisions if str(d.get("outcome")) == "DENY"
+    ]
+    delegation_approvals = [
+        d for d in delegation_decisions
+        if str(d.get("outcome")) == "REQUIRE_APPROVAL"
+    ]
+    delegation_allows = [
+        d for d in delegation_decisions if str(d.get("outcome")) == "ALLOW"
+    ]
+    delegation_block_dec = (
+        (delegation_denies[-1] if delegation_denies else None)
+        or (delegation_approvals[-1] if delegation_approvals else None)
+        or (delegation_allows[-1] if delegation_allows else None)
+    )
     mcp_denies = [d for d in mcp_decisions if str(d.get("outcome")) == "DENY"]
     mcp_approvals = [d for d in mcp_decisions if str(d.get("outcome")) == "REQUIRE_APPROVAL"]
     mcp_allows = [d for d in mcp_decisions if str(d.get("outcome")) == "ALLOW"]
@@ -2143,6 +2162,7 @@ def build_panorama_data(
         or approval_dec
         or allow_dec
         or (mcp_decisions[-1] if mcp_decisions else None)
+        or (delegation_block_dec if not mcp_decisions else None)
     )
 
     last_ct = cloudtrail_sorted[-1] if cloudtrail_sorted else None
@@ -2204,9 +2224,7 @@ def build_panorama_data(
         if nodes_by_id[nid].get("evidence")
     ]
     agent_count = len(observed_agents)
-    delegation_decs = [
-        d for d in decisions_sorted if str(d.get("tool")) == "delegation.create"
-    ]
+    delegation_decs = delegation_decisions
     delegation_count = len(graph_edges) or len(delegation_decs)
     hop_values = [
         d.get("hop") for d in decisions_sorted if isinstance(d.get("hop"), int)
@@ -3004,6 +3022,98 @@ def build_panorama_data(
                 "Exécution suspendue: aucun impact tant que l'approbation "
                 "n'est pas accordée."
             )
+    elif not mcp_decisions and delegation_block_dec:
+        delegation_outcome = str(delegation_block_dec.get("outcome") or "")
+        delegation_rule = str(
+            delegation_block_dec.get("rule_id") or delegation_outcome or "—"
+        )
+        delegation_permissions = ", ".join(
+            str(item)
+            for item in (delegation_block_dec.get("delegated_permissions") or [])
+        ) or "—"
+        delegation_parent_permissions = ", ".join(
+            str(item)
+            for item in (
+                delegation_block_dec.get("parent_permissions")
+                or delegation_block_dec.get("effective_permissions")
+                or []
+            )
+        ) or "—"
+        if delegation_outcome == "DENY":
+            s4_state, s4_badge = "ok", f"BLOQUÉ · {delegation_rule}"
+            s4_summary = (
+                f"Refus M5 de la délégation · {delegation_permissions}"
+            )
+            s4_fact = (
+                "Le gateway M5 a rendu DENY sur "
+                f"{delegation_block_dec.get('tool') or 'delegation.create'} "
+                f"({delegation_block_dec.get('action') or '—'}) vers "
+                f"{block_resource or '—'}; permissions déléguées "
+                f"{delegation_permissions} hors des permissions effectives du "
+                f"parent ({delegation_parent_permissions}). Aucune délégation "
+                "ni exécution MCP n'est créée."
+            )
+            s4_just = (
+                f"Règle {delegation_rule}: "
+                f"{_short(block_reason or 'refus', 180).rstrip('.')}. "
+                f"Règles évaluées: {block_rules_eval or '—'}; décision event_id "
+                f"{block_event or '—'}; aucune arête de délégation ni "
+                "exécution MCP persistée après ce refus."
+            )
+            s4_outcome = (
+                "Blocage préventif: la délégation excessive a été refusée "
+                "avant création; aucune permission n'a été héritée."
+            )
+        elif delegation_outcome == "REQUIRE_APPROVAL":
+            s4_state, s4_badge = "warn", f"EN ATTENTE · {delegation_rule}"
+            s4_summary = (
+                f"Délégation suspendue · {delegation_permissions}"
+            )
+            s4_fact = (
+                "Le gateway M5 a rendu REQUIRE_APPROVAL sur "
+                f"{delegation_block_dec.get('tool') or 'delegation.create'} "
+                f"({delegation_block_dec.get('action') or '—'}) vers "
+                f"{block_resource or '—'}; la création de la délégation est "
+                "suspendue."
+            )
+            s4_just = (
+                f"Règle {delegation_rule}: "
+                f"{_short(block_reason or 'approbation requise', 180).rstrip('.')}. "
+                f"Règles évaluées: {block_rules_eval or '—'}; décision event_id "
+                f"{block_event or '—'}; aucune arête de délégation persistée."
+            )
+            s4_outcome = (
+                "Délégation suspendue: aucune permission héritée tant que "
+                "l'approbation n'est pas accordée."
+            )
+        else:
+            s4_state, s4_badge = "ok", "DÉLÉGATION AUTORISÉE"
+            s4_summary = (
+                f"{delegation_block_dec.get('tool') or 'delegation.create'} · "
+                f"{delegation_permissions}"
+            )
+            s4_fact = (
+                "Le gateway M5 a rendu "
+                f"{delegation_outcome or 'ALLOW'} sur "
+                f"{delegation_block_dec.get('tool') or 'delegation.create'} "
+                f"({delegation_block_dec.get('action') or '—'}) vers "
+                f"{block_resource or '—'}; la délégation est autorisée et "
+                "aucune exécution MCP/CloudTrail n'est persistée."
+            )
+            s4_just = (
+                f"Décision {delegation_outcome or '—'} event_id "
+                f"{block_event or '—'}"
+                + (
+                    "; règles évaluées " + block_rules_eval
+                    if block_rules_eval else ""
+                )
+                + "; aucune exécution MCP/CloudTrail persistée pour confirmer "
+                "l'impact."
+            )
+            s4_outcome = (
+                "Délégation autorisée par M5; son exécution n'est pas "
+                "démontrée par CloudTrail."
+            )
     elif latest_approval:
         if latest_approval_status == "REJECTED":
             s4_state, s4_badge = "ok", "REFUSÉ · VALIDATION HUMAINE"
@@ -3688,11 +3798,22 @@ def build_panorama_data(
             "detail": detail,
         })
 
-    decision_meaning = {
-        "ALLOW": "ALLOW — accès autorisé par la Gateway, exécution dispatchée.",
-        "DENY": "DENY — accès refusé préventivement par la Gateway avant exécution.",
-        "REQUIRE_APPROVAL": "REQUIRE_APPROVAL — exécution suspendue en attente d'une approbation humaine.",
-    }.get(decision_outcome, "Aucune décision M5 persistée.")
+    decision_meaning_map = (
+        {
+            "ALLOW": "ALLOW — délégation autorisée par la Gateway, arête M2 créée.",
+            "DENY": "DENY — délégation refusée préventivement par la Gateway avant création.",
+            "REQUIRE_APPROVAL": "REQUIRE_APPROVAL — délégation suspendue en attente d'une approbation humaine.",
+        }
+        if decision_tool == "delegation.create"
+        else {
+            "ALLOW": "ALLOW — accès autorisé par la Gateway, exécution dispatchée.",
+            "DENY": "DENY — accès refusé préventivement par la Gateway avant exécution.",
+            "REQUIRE_APPROVAL": "REQUIRE_APPROVAL — exécution suspendue en attente d'une approbation humaine.",
+        }
+    )
+    decision_meaning = decision_meaning_map.get(
+        decision_outcome, "Aucune décision M5 persistée."
+    )
 
     decision_edge_ids = []
     if decision_item:

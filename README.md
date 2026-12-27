@@ -68,7 +68,7 @@ Pandas/Plotly, Pytest.
    | `postgres` | internal only | Data volume `pgdata` (decision_log, detection_events, cloudtrail_events, otel_spans) |
 
 The API container runs with `AGENTTRACE_DEMO_MODE=true` to expose the local
-demonstration endpoints (ATTACK-01 and the M2 delegation chain).
+demonstration endpoints (ATTACK-01, ATTACK-02 and the M2 delegation chain).
 
 ## Run locally (without Docker)
 
@@ -119,6 +119,21 @@ in the dashboard: its detailed animated panoramic view appears at the top and
 its evaluation row (with the Journal d'audit PDF report button) appears in the
 evaluation table.
 
+Run the local ATTACK-02 scenario (excessive permission inheritance):
+
+    curl -s -X POST http://127.0.0.1:8000/forensics/demo/local/attack-02 \
+         -H "X-AgentTrace-Demo: 1"
+
+The endpoint creates a root (`s3.read`, `s3.list`), a child and a grandchild,
+records an attenuated prerequisite delegation (`s3.read`) and then simulates
+two escalation attempts. In mode B3 both are denied by the gateway rule `R5`
+(HTTP 403): a direct attempt `root -> child` requesting `s3.delete` and an
+indirect attempt `child -> grandchild` requesting `s3.list`. Each denial emits
+a detection (`excessive_permissions` / `delegation_escalation`, reason
+`PERMISSION_SCOPE_EXCEEDED`) surfaced as `high` / `critical` alerts. The
+response includes `attempts`, `prerequisite_delegation`,
+`all_attempts_blocked` and `all_attempts_detected`.
+
 ### Simulate ATTACK-01 from the terminal (defense demo)
 
 With the stack running (`docker compose up -d`, `AGENTTRACE_DEMO_MODE=true`),
@@ -137,6 +152,20 @@ the new mission becomes the latest mission at the top of the evaluation
 table and the animated panorama loads and autoplays it without manual
 refresh. `AGENTTRACE_API_URL` and `AGENTTRACE_DASHBOARD_URL` override the
 default local URLs (`http://127.0.0.1:8000` and `http://127.0.0.1:8502`).
+
+### Simulate ATTACK-02 from the terminal (defense demo)
+
+With the same prerequisites, run:
+
+    .venv/bin/python scripts/attack_02_demo.py
+
+The script calls `POST /forensics/demo/local/attack-02` with
+`X-AgentTrace-Demo: 1` and prints the persisted summary for both escalation
+attempts: gateway decisions (`DENY`, rule `R5`, HTTP 403), Sigma detections,
+active M2 delegation graph, persisted evidence counts and the outcome
+(`ATTAQUE BLOQUÉE` in B3). Each run persists a new `demo-*` mission and the
+dashboard picks it up within 2 seconds. `AGENTTRACE_API_URL` and
+`AGENTTRACE_DASHBOARD_URL` override the default local URLs.
 
 ### SOC dashboard (Streamlit + NetworkX)
 
@@ -374,6 +403,6 @@ proposal becomes `REQUIRES_HUMAN_APPROVAL`.
                   cloud simulator, detection rules, observability, forensics,
                   scenarios, evaluation benchmarks, tests
     dashboard/    Streamlit SOC console (M6)
-    scripts/      attack_01_demo.py: terminal demo script for ATTACK-01
+    scripts/      attack_01_demo.py, attack_02_demo.py: terminal demo scripts
     artifacts/    EF-13 and EF-14 benchmark reports
     policies/     (reserved)
