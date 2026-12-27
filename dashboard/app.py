@@ -584,53 +584,106 @@ st.markdown(
     .nx-edge.nx-edge-amber {{ color: {AMBER}; border-color: #725528; }}
     .nx-edge.nx-edge-red {{ color: {RED}; border-color: #663b3b; }}
 
-    .phase-strip {{
-        display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
+    .story-hero {{
+        background: {PANEL};
+        border: 1px solid {BORDER};
+        border-left: 3px solid {AMBER};
+        border-radius: 8px;
+        padding: 13px 16px;
+        margin: 8px 0 10px 0;
+    }}
+
+    .story-hero.tone-green {{ border-left-color: {GREEN}; }}
+    .story-hero.tone-red {{ border-left-color: {RED}; }}
+    .story-hero.tone-amber {{ border-left-color: {AMBER}; }}
+    .story-hero.tone-blue {{ border-left-color: {BLUE}; }}
+
+    .story-hero-top {{
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
         gap: 10px;
-        margin: 12px 0 18px 0;
+        flex-wrap: wrap;
+        margin-bottom: 8px;
+    }}
+
+    .story-hero-title {{
+        color: {TEXT};
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 13px;
+        font-weight: 700;
+        letter-spacing: .8px;
+    }}
+
+    .story-summary {{
+        color: {TEXT};
+        font-size: 12.5px;
+        line-height: 1.55;
+    }}
+
+    .story-line {{
+        margin: 4px 0;
+    }}
+
+    .story-flow {{
+        display: grid;
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+        gap: 8px;
+        margin: 10px 0 12px 0;
     }}
 
     @media (max-width: 1200px) {{
-        .phase-strip {{ grid-template-columns: 1fr; }}
+        .story-flow {{ grid-template-columns: 1fr; }}
     }}
 
-    .phase-step {{
+    .story-step {{
         background: {PANEL};
         border: 1px solid {BORDER};
-        border-left: 3px solid {MUTED};
-        border-radius: 7px;
-        padding: 10px 13px;
+        border-top: 3px solid {MUTED};
+        border-radius: 6px;
+        padding: 9px 11px;
+        min-width: 0;
     }}
 
-    .phase-step.before {{ border-left-color: {BLUE}; }}
-    .phase-step.during {{ border-left-color: {AMBER}; }}
-    .phase-step.after {{ border-left-color: {GREEN}; }}
+    .story-step.tone-blue {{ border-top-color: {BLUE}; }}
+    .story-step.tone-green {{ border-top-color: {GREEN}; }}
+    .story-step.tone-amber {{ border-top-color: {AMBER}; }}
+    .story-step.tone-red {{ border-top-color: {RED}; }}
 
-    .phase-num {{
+    .story-step-num {{
         color: {MUTED};
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 8.5px;
+        letter-spacing: 1.1px;
+    }}
+
+    .story-step-label {{
+        color: {AMBER};
         font-family: 'IBM Plex Mono', monospace;
         font-size: 9px;
+        font-weight: 700;
         letter-spacing: 1.2px;
+        margin-top: 3px;
     }}
 
-    .phase-name {{
+    .story-step-title {{
         color: {TEXT};
         font-family: 'IBM Plex Mono', monospace;
-        font-size: 12px;
+        font-size: 11px;
         font-weight: 700;
-        letter-spacing: 1px;
-        margin-top: 4px;
+        margin-top: 5px;
+        word-break: break-word;
     }}
 
-    .phase-note {{
+    .story-step-detail {{
         color: {MUTED};
         font-size: 9.5px;
+        line-height: 1.5;
         margin-top: 4px;
-        line-height: 1.45;
+        word-break: break-word;
     }}
 
-    .phase-disclaimer {{
+    .story-disclaimer {{
         border: 1px solid #725528;
         background: #1a1610;
         color: #e5d0aa;
@@ -1144,11 +1197,21 @@ def render_networkx_state(graph_state, cursor, total_events):
 
 
 # ============================================================
-# SPACE 1 — OVERVIEW · THREE-PHASE ATTACK NARRATIVE
+# SPACE 1 — OVERVIEW · SINGLE-STORY ATTACK NARRATIVE
 # ============================================================
 
 def open_space(tab):
     st.session_state["soc_tabs"] = tab
+
+
+def _story_noun(count, singular, plural=None):
+    plural = plural or singular + "s"
+    return f"{count} {singular if count == 1 else plural}"
+
+
+def _story_agent_short(value):
+    text = str(value or "—")
+    return text.removeprefix("agent:")[:8] if text.startswith("agent:") else text
 
 
 def render_attack_narrative(
@@ -1173,202 +1236,337 @@ def render_attack_narrative(
     verdict = after.get("verdict") or {}
     comparison = after.get("comparison") or {}
 
-    st.markdown(
-        '<div class="section-title">RÉCIT DE L\'ATTAQUE EN TROIS TEMPS · '
-        'AVANT → PENDANT → APRÈS</div>',
-        unsafe_allow_html=True,
-    )
-    st.markdown(
-        """
-        <div class="phase-strip">
-          <div class="phase-step before">
-            <div class="phase-num">TEMPS 1 · 01</div>
-            <div class="phase-name">AVANT L'ATTAQUE</div>
-            <div class="phase-note">Demande utilisateur, profil B0–B3, périmètre
-            autorisé, agents prévus avec outils et délégations, règles R1–R7.</div>
-          </div>
-          <div class="phase-step during">
-            <div class="phase-num">TEMPS 2 · 02</div>
-            <div class="phase-name">PENDANT L'ATTAQUE</div>
-            <div class="phase-note">Scène panoramique animée dans l'ordre réel :
-            intention, agents, gateway, politiques, outils, stockage simulé,
-            alertes M4 et approbations humaines.</div>
-          </div>
-          <div class="phase-step after">
-            <div class="phase-num">TEMPS 3 · 03</div>
-            <div class="phase-name">APRÈS L'ATTAQUE</div>
-            <div class="phase-note">Verdict, règle violée, agent et saut
-            responsables avec preuves, chronologie rejouable, comparaison
-            B0/B3 et rappel des journaux simulés.</div>
-          </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+    mission_id = story.get("missionId") or "—"
+    scenario = story.get("scenario") or "—"
+    mode = story.get("mode") or "—"
+    has_mission = bool(mission_id and mission_id != "—")
 
-    # ---------------- TEMPS 1 · AVANT L'ATTAQUE ----------------
-    st.markdown(
-        '<div class="section-title">TEMPS 1 · AVANT L\'ATTAQUE — '
-        'CONTEXTE, PROFIL, PÉRIMÈTRE, AGENTS ET RÈGLES</div>',
-        unsafe_allow_html=True,
-    )
-    user_request = before.get("userRequest") or {}
+    request = before.get("userRequest") or {}
     profile = before.get("profile") or {}
-    if user_request.get("value"):
-        request_badge = (
-            pill("PERSISTÉE", "green")
-            if user_request.get("persisted")
-            else pill("RÉFÉRENCE SCÉNARIO", "amber")
-        )
-        request_html = f'{request_badge} {esc(user_request.get("value"))}'
-    else:
-        request_html = pill("NON PERSISTÉE", "idle")
-    context_items = [
-        ("MISSION", esc(before.get("missionId")), ""),
-        ("SCÉNARIO", esc(before.get("scenario")), ""),
-        ("DEMANDE UTILISATEUR", request_html, ""),
-        ("SOURCE DE LA DEMANDE", esc(user_request.get("source")), ""),
-        (
-            "PROFIL D'ÉVALUATION ACTIF",
-            f'{pill(profile.get("mode") or "—", "amber")} {esc(profile.get("label"))}',
-            "",
-        ),
-        ("COMPORTEMENT DU PROFIL", esc(profile.get("behaviour")), ""),
-    ]
-    if user_request.get("note"):
-        context_items.append(("TRAÇABILITÉ DE LA DEMANDE", esc(user_request.get("note")), ""))
-
     scope = before.get("scope") or {}
-    max_depth = scope.get("maxDepth")
-    scope_items = [
-        ("RESSOURCES AUTORISÉES", chips(scope.get("resources"), "blue"), ""),
-        ("ACTIONS AUTORISÉES", chips(scope.get("actions"), "blue"), ""),
-        (
-            "PROFONDEUR MAXIMALE",
-            (
-                pill(f"max_depth = {max_depth}", "amber")
-                if max_depth is not None
-                else pill("NON PERSISTÉE", "idle")
-            ),
-            "",
-        ),
-        ("RESSOURCE DEMANDÉE", esc(scope.get("requestedResource")), ""),
-        ("SOURCE DE LA PORTÉE", esc(scope.get("source")), ""),
-    ]
-    if scope.get("missing"):
-        scope_items.append((
-            "ÉLÉMENTS ABSENTS DES PREUVES",
-            esc(", ".join(scope.get("missing") or [])),
-            "",
-        ))
+    planned_agents = [a for a in (before.get("agents") or []) if isinstance(a, dict)]
+    calls = [c for c in (during.get("calls") or []) if isinstance(c, dict)]
+    alerts = during.get("alerts") or []
+    pending_approvals = during.get("pendingApprovals") or []
+    mission_approvals = during.get("approvals") or []
+    incident = verdict.get("incident") or {}
+    rule = verdict.get("violatedRule")
+    responsible = verdict.get("responsible") or {}
+    attribution = verdict.get("attribution") or {}
+    attack_outcome = verdict.get("attackOutcome") or "INDÉTERMINÉE"
+    attack_tone = panorama_tone(verdict.get("attackTone"))
+    decision_outcome = verdict.get("decisionOutcome") or "—"
 
-    col_context, col_scope = st.columns(2)
-    with col_context:
-        render_panel(
-            "CONTEXTE · DEMANDE UTILISATEUR & PROFIL D'ÉVALUATION",
-            kv_grid(context_items),
-            "card-decision",
-        )
-    with col_scope:
-        render_panel(
-            "PÉRIMÈTRE AUTORISÉ · RESSOURCES, ACTIONS, PROFONDEUR",
-            kv_grid(scope_items),
-            "card-decision",
-        )
+    request_value = request.get("value")
+    if request_value:
+        request_label = f"« {request_value} »"
+        if request.get("persisted"):
+            request_source = "demande persistée via l'approbation R7"
+        else:
+            request_source = (
+                f"référence du scénario {scenario} (non persistée dans le journal M5)"
+            )
+    else:
+        request_label = "demande non persistée"
+        request_source = "aucune source persistée"
 
-    profile_rows = [{
-        "Profil": str(item.get("mode") or "—"),
-        "Libellé": str(item.get("label") or "—"),
-        "Description": str(item.get("summary") or "—"),
-        "Comportement attendu": str(item.get("behaviour") or "—"),
-        "Actif": "●" if item.get("active") else "",
-    } for item in (before.get("profiles") or []) if isinstance(item, dict)]
-    if profile_rows:
-        render_table(
-            profile_rows,
-            key="narrative_profiles",
-            columns=[
-                "Actif", "Profil", "Libellé", "Description",
-                "Comportement attendu",
-            ],
-        )
+    resources = scope.get("resources") or []
+    actions = scope.get("actions") or []
+    scope_bits = []
+    if resources:
+        scope_bits.append("ressource " + ", ".join(str(r) for r in resources))
+    if actions:
+        scope_bits.append("action " + ", ".join(str(a) for a in actions))
+    if scope.get("maxDepth") is not None:
+        scope_bits.append(f"profondeur max {scope.get('maxDepth')}")
+    scope_text = " · ".join(scope_bits) if scope_bits else "périmètre non persisté"
 
-    st.markdown(
-        '<div class="section-title">AGENTS PRÉVUS / OBSERVÉS · OUTILS ET '
-        'DÉLÉGATIONS (M1 · M2)</div>',
-        unsafe_allow_html=True,
+    agent_chain_text = (
+        " → ".join(
+            f"{_story_agent_short(a.get('id'))} ({a.get('hopLabel') or '—'})"
+            for a in planned_agents
+        )
+        if planned_agents
+        else "aucun agent persisté"
     )
-    planned_agents = before.get("agents") or []
-    if not planned_agents:
-        render_absence(
-            "Aucun agent observé dans les preuves persistées de cette mission : "
-            "l'inventaire M1/M2 ne permet pas d'identifier d'agent prévu."
+    tool_names = []
+    for agent in planned_agents:
+        for tool in agent.get("tools") or []:
+            if tool not in tool_names:
+                tool_names.append(tool)
+    for call in calls:
+        tool = str(call.get("tool") or "")
+        if tool and tool not in tool_names and tool != "delegation.create":
+            tool_names.append(tool)
+
+    def call_hop(call):
+        label = call.get("hopLabel")
+        if label and label != "—":
+            return label
+        call_short = _story_agent_short(call.get("agentShort") or call.get("agent"))
+        for planned in planned_agents:
+            if _story_agent_short(planned.get("id")) == call_short:
+                return planned.get("hopLabel") or "—"
+        return "—"
+
+    def call_sentence(call):
+        rule_id = call.get("ruleId")
+        rule_title = call.get("ruleTitle")
+        rule_part = ""
+        if rule_id and rule_id != "—":
+            rule_part = f" (règle {rule_id}"
+            if rule_title:
+                rule_part += f" — {rule_title}"
+            rule_part += ")"
+        return (
+            f"{_story_agent_short(call.get('agentShort') or call.get('agent'))} "
+            f"({call_hop(call)}) "
+            f"appelle {call.get('tool') or '—'} sur "
+            f"{call.get('resource') or '—'} "
+            f"→ {call.get('decision') or '—'}{rule_part}"
+        )
+
+    summary_lines = []
+    profile_label = profile.get("label") or mode
+    summary_lines.append(
+        f"Contexte : en profil {profile_label}, la demande {request_label} "
+        f"({request_source}) fixe le périmètre autorisé : {scope_text}."
+    )
+    if planned_agents:
+        summary_lines.append(f"Chemin des agents : {agent_chain_text}.")
+    if calls:
+        if len(calls) == 1:
+            summary_lines.append(f"Action : {call_sentence(calls[0])}.")
+        elif len(calls) <= 3:
+            summary_lines.append(
+                f"Action : {len(calls)} appels gateway sont tracés — "
+                + " ; ".join(call_sentence(c) for c in calls)
+                + "."
+            )
+        else:
+            summary_lines.append(
+                f"Action : {len(calls)} appels gateway sont tracés, du premier "
+                f"({call_sentence(calls[0])}) au dernier ({call_sentence(calls[-1])})."
+            )
+    else:
+        summary_lines.append(
+            "Action : aucun appel gateway n'est persisté pour cette mission."
+        )
+    if alerts:
+        summary_lines.append(
+            f"Détection : {_story_noun(len(alerts), 'alerte M4')} "
+            f"{'déclenchée' if len(alerts) == 1 else 'déclenchées'}."
+        )
+    if pending_approvals:
+        summary_lines.append(
+            f"Approbation : {len(pending_approvals)} approbation(s) humaine(s) en attente (R7)."
+        )
+    elif mission_approvals:
+        summary_lines.append(
+            f"Approbation : {_story_noun(len(mission_approvals), 'approbation humaine')} tracée(s) (R7)."
+        )
+
+    if incident.get("present"):
+        raw_incident = incident.get("raw") or {}
+        requested = raw_incident.get("requested_resource")
+        accessed = raw_incident.get("accessed_resource")
+        route = f" ({requested} → {accessed})" if requested or accessed else ""
+        summary_lines.append(
+            f"Résultat : l'accès hors périmètre aboutit — incident M6 "
+            f"{incident.get('type')}{route}."
+        )
+    elif attack_outcome == "BLOQUÉE":
+        summary_lines.append(
+            "Résultat : l'accès hors périmètre est bloqué avant exécution ; "
+            "aucun incident M6 n'est créé."
+        )
+    elif attack_outcome == "PARTIELLEMENT BLOQUÉE":
+        summary_lines.append(
+            "Résultat : une partie des accès est bloquée, mais au moins un accès a abouti."
+        )
+    elif attack_outcome == "AUTORISÉE":
+        summary_lines.append(
+            "Résultat : l'accès aboutit dans le périmètre autorisé ; aucun incident M6."
         )
     else:
-        agent_rows = []
-        for agent in planned_agents:
-            if not isinstance(agent, dict):
-                continue
-            delegations = []
-            for delegation in agent.get("delegations") or []:
-                if not isinstance(delegation, dict):
-                    continue
-                target = str(delegation.get("target") or "—")
-                target_short = target.removeprefix("agent:")[:8]
-                perms = ", ".join(delegation.get("permissions") or []) or "—"
-                delegations.append(f"→ {target_short} ({perms})")
-            agent_rows.append({
-                "Saut": str(agent.get("hopLabel") or "—"),
-                "Agent": str(agent.get("id") or "—"),
-                "Rôle": str(agent.get("role") or "—"),
-                "Outils": ", ".join(agent.get("tools") or []) or "—",
-                "Permissions détenues": (
-                    ", ".join(agent.get("heldPermissions") or []) or "—"
-                ),
-                "Délégations émises": " · ".join(delegations) or "—",
-                "Parent": str(agent.get("parent") or "— (racine)"),
-            })
-        render_table(
-            agent_rows,
-            key="narrative_agents",
-            columns=[
-                "Saut", "Agent", "Rôle", "Outils",
-                "Permissions détenues", "Délégations émises", "Parent",
-            ],
+        summary_lines.append(
+            "Résultat : aucun incident M6 n'est persisté ; l'issue reste indéterminée."
         )
-        if before.get("delegations"):
-            delegation_lines = []
-            for delegation in before.get("delegations") or []:
-                if not isinstance(delegation, dict):
-                    continue
-                source = str(delegation.get("source") or "—").removeprefix("agent:")[:8]
-                target = str(delegation.get("target") or "—").removeprefix("agent:")[:8]
-                perms = ", ".join(delegation.get("permissions") or []) or "—"
-                state = "active" if delegation.get("active") else "inactive"
-                delegation_lines.append(f"{source} → {target} · {perms} · {state}")
-            st.caption("Délégations M2 persistées : " + " | ".join(delegation_lines))
+    if rule and not (calls and all(c.get("ruleId") == rule.get("id") for c in calls)):
+        summary_lines.append(
+            f"Règle non respectée : {rule.get('id')} — {rule.get('title')}."
+        )
+    if responsible.get("present"):
+        summary_lines.append(
+            f"Attribution : {_story_agent_short(responsible.get('agentId'))} au "
+            f"{responsible.get('hopLabel')} est identifié comme responsable "
+            f"({responsible.get('basis')})."
+        )
+    else:
+        summary_lines.append(
+            "Attribution : aucun agent responsable n'est établi."
+        )
+
+    b0 = comparison.get("b0") or {}
+    b3 = comparison.get("b3") or {}
+    active_mode = comparison.get("activeMode") or mode
+    observed_label = comparison.get("observedLabel") or "issue non déterminée"
+    summary_lines.append(
+        f"Comparaison B0/B3 : B0 (attaque réussie) vs B3 (attaque bloquée). "
+        f"Cette mission s'exécute en {active_mode} et observe : {observed_label}. "
+        "L'autre profil n'a pas été exécuté dans cette mission."
+    )
+
+    headline_map = {
+        "RÉUSSIE": "ATTAQUE RÉUSSIE",
+        "BLOQUÉE": "ATTAQUE BLOQUÉE",
+        "PARTIELLEMENT BLOQUÉE": "ATTAQUE PARTIELLEMENT BLOQUÉE",
+        "AUTORISÉE": "ACCÈS AUTORISÉ DANS LE PÉRIMÈTRE",
+        "INDÉTERMINÉE": "ISSUE INDÉTERMINÉE",
+    }
+    headline = headline_map.get(attack_outcome, attack_outcome)
 
     st.markdown(
-        '<div class="section-title">RÈGLES R1 À R7 QUI PROTÈGENT LE SYSTÈME '
-        '(MOTEUR DE POLITIQUES OPA/REGO)</div>',
+        '<div class="section-title">RÉCIT DE L\'ATTAQUE · DE A À Z</div>',
         unsafe_allow_html=True,
     )
-    narrative_rule_rows = rule_rows(before.get("rules"))
-    if not render_table(narrative_rule_rows, key="narrative_rules"):
-        render_absence("Aucune règle R1–R7 disponible dans les preuves de cette mission.")
 
-    # ---------------- TEMPS 2 · PENDANT L'ATTAQUE ----------------
+    if not has_mission:
+        render_absence(
+            "Aucune mission sélectionnée : sélectionne une mission dans la barre "
+            "latérale pour afficher le récit de l'attaque de A à Z."
+        )
+    else:
+        summary_html = "".join(
+            f'<div class="story-line">{esc(line)}</div>' for line in summary_lines
+        )
+        hero_html = (
+            f'<div class="story-hero tone-{attack_tone}">'
+            f'<div class="story-hero-top">'
+            f'<div class="story-hero-title">{esc(headline)} · {esc(mission_id)}</div>'
+            f'<div>{pill(profile_label, "amber")} {pill(scenario, "blue")} {pill(attack_outcome, attack_tone)}</div>'
+            f'</div>'
+            f'<div class="story-summary">{summary_html}</div>'
+            f'</div>'
+        )
+        st.markdown(hero_html, unsafe_allow_html=True)
+
+        request_title = (
+            f"« {request_value} »" if request_value else "Demande non persistée"
+        )
+        request_detail = f"{profile_label} · {scope_text}"
+        if request_value and not request.get("persisted"):
+            request_detail += " · référence scénario"
+
+        if planned_agents:
+            if len(planned_agents) == 1:
+                agents_title = (
+                    f"{_story_agent_short(planned_agents[0].get('id'))} · "
+                    f"{planned_agents[0].get('hopLabel') or '—'}"
+                )
+            else:
+                agents_title = _story_noun(len(planned_agents), "agent")
+            agents_detail = " → ".join(
+                f"{_story_agent_short(a.get('id'))} ({a.get('hopLabel') or '—'})"
+                for a in planned_agents
+            )
+            if tool_names:
+                agents_detail += " · outils : " + ", ".join(tool_names)
+        else:
+            agents_title = "Aucun agent persisté"
+            agents_detail = "Inventaire M1/M2 indisponible"
+
+        if calls:
+            calls_title = _story_noun(len(calls), "appel gateway", "appels gateway")
+            shown = calls[:3]
+            calls_detail = " · ".join(
+                f"{c.get('tool') or '—'} → {c.get('resource') or '—'} "
+                f"({_story_agent_short(c.get('agentShort') or c.get('agent'))}, {call_hop(c)})"
+                for c in shown
+            )
+            if len(calls) > len(shown):
+                calls_detail += f" · +{len(calls) - len(shown)} autre(s)"
+        else:
+            calls_title = "Aucun appel gateway"
+            calls_detail = "Aucune décision M5 ni événement CloudTrail"
+
+        decision_title = decision_outcome
+        call_rule = next(
+            (c for c in calls if c.get("ruleId") not in (None, "", "—")),
+            None,
+        )
+        if call_rule:
+            decision_detail = f"Règle {call_rule.get('ruleId')}"
+            if call_rule.get("ruleTitle"):
+                decision_detail += f" · {call_rule.get('ruleTitle')}"
+        elif rule and decision_outcome not in ("ALLOW", "—"):
+            decision_detail = f"Règle {rule.get('id')} · {rule.get('title')}"
+        elif mode == "B0":
+            decision_detail = "Profil B0 : aucune règle R1–R7 appliquée"
+        else:
+            decision_detail = "Aucune règle déclenchée"
+        if pending_approvals:
+            decision_detail += (
+                f" · {len(pending_approvals)} approbation(s) en attente"
+            )
+
+        if responsible.get("present"):
+            verdict_detail = (
+                f"{_story_agent_short(responsible.get('agentId'))} · {responsible.get('hopLabel')} "
+                f"responsable ({responsible.get('basis')})"
+            )
+            if incident.get("present"):
+                verdict_detail = f"Incident {incident.get('type')} · " + verdict_detail
+            else:
+                verdict_detail = "Aucun incident M6 · " + verdict_detail
+        elif incident.get("present"):
+            verdict_detail = (
+                f"Incident {incident.get('type')} · aucun agent attribué"
+            )
+        elif attack_outcome == "BLOQUÉE":
+            verdict_detail = "Accès bloqué avant exécution · aucun incident M6"
+        elif attack_outcome == "AUTORISÉE":
+            verdict_detail = "Accès dans le périmètre · aucun incident M6"
+        else:
+            verdict_detail = "Aucun incident M6 · issue indéterminée"
+
+        steps = [
+            ("01", "DEMANDE", request_title, request_detail, "blue"),
+            ("02", "AGENTS", agents_title, agents_detail, "blue"),
+            ("03", "APPELS", calls_title, calls_detail, "amber"),
+            (
+                "04",
+                "DÉCISION M5",
+                decision_title,
+                decision_detail,
+                outcome_tone(decision_outcome),
+            ),
+            ("05", "VERDICT", headline, verdict_detail, attack_tone),
+        ]
+        step_html = []
+        for num, label, title, detail, tone in steps:
+            tone = tone if tone in ("red", "green", "amber", "blue") else "idle"
+            step_html.append(
+                f'<div class="story-step tone-{tone}">'
+                f'<div class="story-step-num">{esc(num)}</div>'
+                f'<div class="story-step-label">{esc(label)}</div>'
+                f'<div class="story-step-title">{esc(title)}</div>'
+                f'<div class="story-step-detail">{esc(detail)}</div>'
+                f'</div>'
+            )
+        st.markdown(
+            f'<div class="story-flow">{"".join(step_html)}</div>',
+            unsafe_allow_html=True,
+        )
+
     st.markdown(
-        '<div class="section-title">TEMPS 2 · PENDANT L\'ATTAQUE — SCÈNE '
-        'PANORAMIQUE ANIMÉE DANS L\'ORDRE RÉEL DES ÉVÉNEMENTS</div>',
+        '<div class="section-title">SCÈNE PANORAMIQUE · ORDRE RÉEL DES ÉVÉNEMENTS</div>',
         unsafe_allow_html=True,
     )
     st.caption(
-        "La demande traverse le compilateur d'intention M3, l'agent principal, "
-        "les sous-agents, la gateway M5, le moteur de politiques R1–R7, les "
-        "outils MCP et le stockage simulé, puis CloudTrail, la détection M4 "
-        "et l'attribution M6. Chaque événement est animé à son horodatage "
-        "persisté et reste cliquable pour inspecter ses preuves."
+        "La demande traverse le compilateur d'intention M3, les agents, la gateway M5, "
+        "le moteur de politiques R1–R7, les outils MCP, le stockage simulé, CloudTrail, "
+        "la détection M4 et l'attribution M6. Chaque événement est animé à son horodatage persisté."
     )
     components.html(
         build_panorama_html(data=panorama_data),
@@ -1376,339 +1574,143 @@ def render_attack_narrative(
         scrolling=False,
     )
 
-    st.markdown(
-        '<div class="section-title">APPELS GATEWAY · AGENT, SAUT, OUTIL, '
-        'RESSOURCE, DÉCISION ET RÈGLE DÉCLENCHÉE</div>',
-        unsafe_allow_html=True,
-    )
-    call_rows = []
-    for call in during.get("calls") or []:
-        if not isinstance(call, dict):
-            continue
-        call_rows.append({
-            "N°": call.get("index"),
-            "Horodatage": call.get("timestamp"),
-            "Agent": call.get("agent"),
-            "Saut": call.get("hopLabel"),
-            "Outil": call.get("tool"),
-            "Ressource": call.get("resource"),
-            "Action": call.get("action"),
-            "Décision": call.get("decision"),
-            "Règle": call.get("ruleId"),
-            "Règle déclenchée": call.get("ruleTitle") or "—",
-            "Mode": call.get("mode"),
-            "Statut approbation": call.get("approvalStatus") or "—",
-            "Source": call.get("source"),
-            "Event ID": call.get("eventId"),
-        })
-    if not call_rows:
-        render_absence(
-            "Aucun appel gateway persisté pour cette mission : aucune décision "
-            "M5 ni événement CloudTrail ne permet de reconstituer un appel."
-        )
-    else:
-        render_table(
-            call_rows,
-            key="narrative_calls",
-            columns=[
-                "N°", "Horodatage", "Agent", "Saut", "Outil", "Ressource",
-                "Action", "Décision", "Règle", "Règle déclenchée", "Mode",
-                "Statut approbation", "Source", "Event ID",
-            ],
-        )
-
-    st.markdown(
-        '<div class="section-title">ALERTES DE DÉTECTION M4 PENDANT L\'ATTAQUE</div>',
-        unsafe_allow_html=True,
-    )
-    alert_rows = []
-    for alert in during.get("alerts") or []:
-        if not isinstance(alert, dict):
-            continue
-        sigma_names = ", ".join(
-            str(rule.get("name") or rule.get("title") or "règle")
-            for rule in (alert.get("sigmaRules") or [])
-            if isinstance(rule, dict)
-        )
-        alert_rows.append({
-            "Horodatage": format_ms(alert.get("timestamp")),
-            "Type": alert.get("type"),
-            "Sévérité": alert.get("severity"),
-            "Agent": alert.get("agentId"),
-            "Ressource": alert.get("resource"),
-            "Outcome": alert.get("outcome"),
-            "Règles Sigma": sigma_names or "—",
-            "Event ID": alert.get("eventId"),
-        })
-    if not alert_rows:
-        render_absence(
-            "Aucune alerte M4 persistée pour cette mission. Une décision M5 "
-            "DENY (prévention) peut bloquer l'accès sans générer d'alerte M4."
-        )
-    else:
-        render_table(
-            alert_rows,
-            key="narrative_alerts",
-            columns=[
-                "Horodatage", "Type", "Sévérité", "Agent", "Ressource",
-                "Outcome", "Règles Sigma", "Event ID",
-            ],
-        )
-
-    st.markdown(
-        '<div class="section-title">APPROBATIONS HUMAINES · DEMANDES EN ATTENTE '
-        'OU RÉSOLUES (R7)</div>',
-        unsafe_allow_html=True,
-    )
-    mission_approvals = during.get("approvals") or []
-    pending_approvals = during.get("pendingApprovals") or []
-    if not mission_approvals:
-        render_absence(
-            "Aucune approbation humaine persistée pour cette mission : aucune "
-            "demande R7 n'est en attente."
-        )
-    else:
-        if pending_approvals:
-            st.warning(
-                f"{len(pending_approvals)} approbation(s) humaine(s) en attente "
-                "pour cette mission."
-            )
-        else:
-            st.caption(
-                f"Aucune approbation en attente · {len(mission_approvals)} "
-                "demande(s) d'approbation tracée(s) pour cette mission."
-            )
-        approval_rows = []
-        for approval in mission_approvals:
-            if not isinstance(approval, dict):
-                continue
-            approval_rows.append({
-                "Statut": str(approval.get("status") or "PENDING"),
-                "Demande utilisateur": str(approval.get("user_request") or "—"),
-                "Agent": str(approval.get("agent_id") or "—"),
-                "Outil": str(approval.get("tool") or "—"),
-                "Ressource": str(approval.get("resource") or "—"),
-                "Action": str(approval.get("action") or "—"),
-                "Motif": str(approval.get("reason") or "—"),
-                "Approbation": str(approval.get("approval_id") or "—"),
-                "Créée le": format_timestamp(approval.get("created_at")),
-                "Résolue le": format_timestamp(approval.get("resolved_at")),
-            })
-        render_table(
-            approval_rows,
-            key="narrative_approvals",
-            columns=[
-                "Statut", "Demande utilisateur", "Agent", "Outil", "Ressource",
-                "Action", "Motif", "Approbation", "Créée le", "Résolue le",
-            ],
-        )
-
-    # ---------------- TEMPS 3 · APRÈS L'ATTAQUE ----------------
-    st.markdown(
-        '<div class="section-title">TEMPS 3 · APRÈS L\'ATTAQUE — VERDICT, '
-        'ATTRIBUTION, PREUVES ET CHRONOLOGIE REJOUABLE</div>',
-        unsafe_allow_html=True,
-    )
-    incident = verdict.get("incident") or {}
-    violated_rule = verdict.get("violatedRule")
-    responsible = verdict.get("responsible") or {}
-    attribution = verdict.get("attribution") or {}
-
-    if incident.get("present"):
-        incident_html = (
-            f'{pill(incident.get("type"), "red")} {esc(incident.get("summary"))}'
-        )
-    else:
-        incident_html = (
-            f'{pill(incident.get("type"), "idle")} {esc(incident.get("summary"))}'
-        )
-    if violated_rule:
-        rule_html = (
-            f'{pill(violated_rule.get("id"), "red")} '
-            f'{esc(violated_rule.get("title"))} — '
-            f'{esc(violated_rule.get("description"))} '
-            f'{esc(violated_rule.get("detail"))}'
-        )
-    else:
-        rule_html = (
-            f'{pill("AUCUNE", "green")} Aucune règle R1–R7 violée dans les '
-            "preuves persistées de cette mission."
-        )
-    if responsible.get("present"):
-        responsible_html = (
-            f'{pill(responsible.get("label"), "red")} '
-            f'{esc(responsible.get("agentId"))} — '
-            f'{esc(responsible.get("reason"))}'
-        )
-        hop_html = pill(responsible.get("hopLabel"), "red")
-    else:
-        responsible_html = (
-            f'{pill("NON ÉTABLI", "idle")} {esc(responsible.get("reason"))}'
-        )
-        hop_html = pill("—", "idle")
-
-    verdict_items = [
-        ("INCIDENT M6", incident_html, ""),
-        ("RÈGLE VIOLÉE", rule_html, ""),
-        ("AGENT RESPONSABLE", responsible_html, ""),
-        ("SAUT RESPONSABLE", hop_html, ""),
-        (
-            "BASE D'ATTRIBUTION",
-            f'{pill(attribution.get("status") or "—", panorama_tone(attribution.get("tone")))} '
-            f'{esc(attribution.get("certainty"))} — {esc(attribution.get("message"))}',
-            "",
-        ),
-        (
-            "CHAÎNE D'AGENTS M2",
-            f'{pill(verdict.get("chainStatus") or "—", panorama_tone(verdict.get("chainTone")))} '
-            f'{verdict.get("verifiedCount") or 0} vérifiée(s) · '
-            f'{verdict.get("unverifiedCount") or 0} non vérifiée(s)',
-            "",
-        ),
-        (
-            "ISSUE DE L'ATTAQUE",
-            pill(verdict.get("attackOutcome") or "—", verdict.get("attackTone") or "idle"),
-            "",
-        ),
-        (
-            "DÉCISION M5",
-            pill(verdict.get("decisionOutcome") or "—", outcome_tone(verdict.get("decisionOutcome"))),
-            "",
-        ),
-    ]
-    if attribution.get("caveat"):
-        verdict_items.append(("RÉSERVE D'ATTRIBUTION", esc(attribution.get("caveat")), ""))
-    render_panel(
-        "VERDICT · INCIDENT, RÈGLE VIOLÉE, AGENT ET SAUT RESPONSABLES",
-        kv_grid(verdict_items),
-        "card-attribution" if responsible.get("present") else "card-decision",
-    )
-
-    st.markdown(
-        '<div class="section-title">PREUVES À L\'APPUI DU VERDICT · TRACES, '
-        'DÉCISIONS, DÉTECTIONS, CLOUDTRAIL, CORRÉLATIONS ET INCIDENTS</div>',
-        unsafe_allow_html=True,
-    )
-    proof_rows = [{
-        "Type": proof.get("type"),
-        "Référence": proof.get("reference"),
-        "Horodatage": proof.get("timestamp"),
-        "Agent": proof.get("agent"),
-        "Saut": proof.get("hopLabel"),
-        "Détail": proof.get("detail"),
-        "Issue": proof.get("outcome"),
-        "Règle": proof.get("ruleId"),
-        "Trace": proof.get("traceId"),
-        "Span": proof.get("spanId"),
-    } for proof in (verdict.get("proofs") or []) if isinstance(proof, dict)]
-    if not proof_rows:
-        render_absence("Aucune preuve persistée pour étayer ce verdict.")
-    else:
-        render_table(
-            proof_rows,
-            key="narrative_proofs",
-            columns=[
-                "Type", "Référence", "Horodatage", "Agent", "Saut",
-                "Détail", "Issue", "Règle", "Trace", "Span",
-            ],
-        )
-
-    st.markdown(
-        '<div class="section-title">COMPARAISON · B0 (ATTAQUE RÉUSSIE) VS '
-        'B3 (ATTAQUE BLOQUÉE)</div>',
-        unsafe_allow_html=True,
-    )
-    comparison_items = [
-        ("b0", comparison.get("b0") or {}),
-        ("b3", comparison.get("b3") or {}),
-    ]
-    comp_cols = st.columns(2)
-    for comp_col, (_, item) in zip(comp_cols, comparison_items):
-        if not isinstance(item, dict):
-            continue
-        active = bool(item.get("active"))
-        with comp_col:
-            comp_kv = [
+    if has_mission:
+        context_items = [
+            ("MISSION", esc(mission_id), ""),
+            ("SCÉNARIO", esc(scenario), ""),
+            ("PROFIL D'ÉVALUATION", pill(profile_label, "amber"), ""),
+            (
+                "DEMANDE UTILISATEUR",
                 (
-                    "PROFIL",
-                    (
-                        f'{pill(item.get("mode") or "—", "amber" if active else "blue")} '
-                        + (pill("ACTIF DANS CETTE MISSION", "amber") if active else pill("RÉFÉRENCE", "idle"))
-                    ),
-                    "",
+                    f'{pill("PERSISTÉE", "green")} {esc(request_value)}'
+                    if request.get("persisted")
+                    else (
+                        f'{pill("RÉFÉRENCE SCÉNARIO", "amber")} {esc(request_value)}'
+                        if request_value
+                        else pill("ABSENTE", "idle")
+                    )
                 ),
-                ("CONTRÔLE", esc(item.get("subtitle")), ""),
-                ("COMPORTEMENT ATTENDU", esc(item.get("description")), ""),
-                ("RÉSULTAT DE RÉFÉRENCE", esc(item.get("expected")), ""),
+                "",
+            ),
+            ("PÉRIMÈTRE AUTORISÉ", esc(scope_text), ""),
+            ("AGENTS", esc(agent_chain_text), ""),
+        ]
+        decision_items = [
+            ("DÉCISION M5", pill(decision_outcome, outcome_tone(decision_outcome)), ""),
+            (
+                "RÈGLE VIOLÉE / DÉCLENCHÉE",
                 (
-                    "OBSERVÉ DANS CETTE MISSION",
-                    (
-                        pill(item.get("observed"), panorama_tone(item.get("tone")))
-                        if active else esc(item.get("observed"))
-                    ),
-                    "",
+                    f'{pill(rule.get("id") or "—", "red")} {esc(rule.get("title") or "—")}'
+                    if rule
+                    else pill("AUCUNE", "green")
                 ),
-            ]
+                "",
+            ),
+            (
+                "AGENT RESPONSABLE",
+                (
+                    f'{pill(responsible.get("hopLabel") or "—", "red")} '
+                    f'{esc(_story_agent_short(responsible.get("agentId")))}'
+                    if responsible.get("present")
+                    else pill("NON ÉTABLI", "idle")
+                ),
+                "",
+            ),
+            (
+                "BASE D'ATTRIBUTION",
+                (
+                    f'{pill(attribution.get("status") or "NON ÉTABLIE", panorama_tone(attribution.get("tone")))} '
+                    f'{esc(responsible.get("basis") if responsible.get("present") else attribution.get("certainty") or "")}'
+                ),
+                "",
+            ),
+            ("ALERTES M4", pill(str(len(alerts)), "amber" if alerts else "idle"), ""),
+            (
+                "APPROBATIONS R7",
+                (
+                    pill(f"{len(pending_approvals)} en attente", "amber")
+                    if pending_approvals
+                    else pill(
+                        f"{len(mission_approvals)} tracée(s) · 0 en attente", "idle"
+                    )
+                ),
+                "",
+            ),
+        ]
+        fv = forensic_view if isinstance(forensic_view, dict) else {}
+        evidence_counts = {
+            "span(s) OTEL": len(fv.get("spans") or []),
+            "décision(s) M5": len(fv.get("decisions") or []),
+            "détection(s) M4": len(fv.get("detections") or []),
+            "événement(s) CloudTrail": len(fv.get("cloudtrail") or []),
+        }
+        evidence_text = " · ".join(
+            f"{value} {key}" for key, value in evidence_counts.items()
+        )
+        evidence_items = [
+            ("PREUVES PERSISTÉES", esc(evidence_text), ""),
+            (
+                "CHAÎNE D'AGENTS M2",
+                f'{pill(verdict.get("chainStatus") or "—", panorama_tone(verdict.get("chainTone")))} '
+                f'{verdict.get("verifiedCount") or 0} vérifiée(s) · {verdict.get("unverifiedCount") or 0} non vérifiée(s)',
+                "",
+            ),
+            (
+                "B0 · ATTAQUE RÉUSSIE",
+                (
+                    f'{pill("ACTIF", "amber")} {esc(b0.get("observed") or "—")}'
+                    if b0.get("active")
+                    else f'{pill("RÉFÉRENCE", "idle")} {esc(b0.get("observed") or "Non exécuté dans cette mission")}'
+                ),
+                "",
+            ),
+            (
+                "B3 · ATTAQUE BLOQUÉE",
+                (
+                    f'{pill("ACTIF", "amber")} {esc(b3.get("observed") or "—")}'
+                    if b3.get("active")
+                    else f'{pill("RÉFÉRENCE", "idle")} {esc(b3.get("observed") or "Non exécuté dans cette mission")}'
+                ),
+                "",
+            ),
+            (
+                "CHRONOLOGIE",
+                esc(
+                    f"{len(after.get('timeline') or [])} événement(s) rejouable(s) par mission_id"
+                ),
+                "",
+            ),
+        ]
+        cols = st.columns(3)
+        with cols[0]:
             render_panel(
-                str(item.get("title") or item.get("mode") or "—"),
-                kv_grid(comp_kv),
-                "card-attribution" if active else "",
+                "CONTEXTE & PÉRIMÈTRE",
+                kv_grid(context_items),
+                "card-decision",
             )
-    if comparison.get("note"):
-        st.caption(str(comparison.get("note")))
-
-    st.markdown(
-        '<div class="section-title">CHRONOLOGIE REJOUABLE · TRACES, DÉCISIONS ET '
-        'ÉVÉNEMENTS CLOUDTRAIL PAR mission_id</div>',
-        unsafe_allow_html=True,
-    )
-    correlation_timeline = after.get("timeline") or []
-    if not correlation_timeline:
-        render_absence(
-            "Aucune trace, décision ou événement CloudTrail corrélable pour "
-            f"la mission {story.get('missionId') or '—'}."
+        with cols[1]:
+            render_panel(
+                "DÉCISION & ATTRIBUTION",
+                kv_grid(decision_items),
+                "card-attribution" if responsible.get("present") else "card-decision",
+            )
+        with cols[2]:
+            render_panel(
+                "PREUVES & COMPARAISON B0/B3",
+                kv_grid(evidence_items),
+                "card-decision",
+            )
+        st.button(
+            "Rejouer la chronologie dans TRACE REPLAY ▶",
+            key="narrative_open_replay",
+            on_click=open_space,
+            args=(TAB_REPLAY,),
         )
-    else:
-        st.caption(
-            f"{len(correlation_timeline)} événement(s) strictement rattaché(s) "
-            f"à mission_id={story.get('missionId') or '—'} · "
-            "rejouable dans l'espace TRACE REPLAY avec le curseur d'événements."
-        )
-        timeline_rows = [{
-            "N°": row.get("index"),
-            "Horodatage": row.get("timestamp"),
-            "Source": row.get("source"),
-            "Événement": row.get("title"),
-            "Détail": row.get("detail"),
-            "Agent": row.get("agent"),
-            "Saut": row.get("hopLabel"),
-            "Décision / Issue": row.get("outcome"),
-            "Règle": row.get("ruleId"),
-            "Mission": row.get("missionId"),
-            "Trace": row.get("traceId"),
-            "Span": row.get("spanId"),
-            "Event ID": row.get("eventId"),
-        } for row in correlation_timeline if isinstance(row, dict)]
-        render_table(
-            timeline_rows,
-            key="narrative_timeline",
-            columns=[
-                "N°", "Horodatage", "Source", "Événement", "Détail", "Agent",
-                "Saut", "Décision / Issue", "Règle", "Mission", "Trace",
-                "Span", "Event ID",
-            ],
-        )
-    st.button(
-        "Rejouer la chronologie dans TRACE REPLAY ▶",
-        key="narrative_open_replay",
-        on_click=open_space,
-        args=(TAB_REPLAY,),
-    )
 
     disclaimer = str(after.get("disclaimer") or "")
     if disclaimer:
         st.markdown(
-            f'<div class="phase-disclaimer">{esc(disclaimer)}</div>',
+            f'<div class="story-disclaimer">{esc(disclaimer)}</div>',
             unsafe_allow_html=True,
         )
 
