@@ -17,7 +17,7 @@ detects abusive behaviour, and reconstructs verifiable evidence for each mission
 | Execution | MCP tools (`list_resources`, `read_resource`, `write_resource`), simulated S3 resources (`cloud-sim`) and CloudTrail-format audit events (`GetObject` / `PutObject`), human approval workflow | `lab/cloud_sim/`, `lab/agents/graph.py`, `backend/app/modules/approvals/` |
 | M4 - Detection | Five Sigma rules mapped to OWASP/ATLAS (excessive permissions, unauthorized access, delegation escalation, prompt injection, expired permission reuse); mappings exposed by `/monitoring/rules` and alerts | `lab/detection/` |
 | Audit & forensics | OpenTelemetry spans, decision journal, detections and CloudTrail events persisted in PostgreSQL; mission-scoped correlation, agent-chain verification, scope incidents; optional local-LLM incident explanation (advisory only, never decides) | `lab/observability/`, `lab/audit/`, `lab/forensics/` |
-| M6 - Forensic dashboard | Read-only SOC supervision, visualization and investigation interface built with Streamlit + NetworkX: six complementary spaces sharing one selected mission (OVERVIEW, ÉVALUATIONS, FLEET TOPOLOGY, AGENT INSPECTOR, TRACE REPLAY, INCIDENTS / FORENSICS); single clear A-to-Z attack narrative in OVERVIEW (context/profile/scope/request source, agents and ordered calls, decision and triggered rule, detection and approvals, embedded animated panorama preserved, verdict/attribution/proofs, B0–B3 comparison and simulated-logs reminder); ÉVALUATIONS space with 30-day Performance Overview (purple proofs area, blue mission bars, green evaluation line, dual axes, legend), four key-statistics cards, dark filter panel (mission ID, name, followed tool, score range, tool status, reset), table toolbar (columns, active filters, density, CSV export, search) and evaluation table (score pill, tool chips, tool-status progress/percentage/count, session ID, Voir/↻ actions); AGENT TRACE STORE trace graph in FLEET TOPOLOGY (chronological agent nodes with status-coloured borders — BLOQUÉ, EN ATTENTE, FLAGGÉ, IMPACT CONFIRMÉ, ACCÈS REFUSÉ, AUTORISÉ, OBSERVÉ, INACTIF — numbered execution-order edges to a gold-bordered store reporting real persisted event count and real M2 chain status, never a simulated hash chain); 5-layer directed architecture graph driven only by recorded events; step-by-step replay cursor; node/connection/rule/agent inspection; M4 alerts and Gateway decisions with prevention vs detection distinction; forensic report with correlations, verified/unverified chains and justified attribution. Backend data comes exclusively from the monitoring API (no direct database access) | `dashboard/app.py` (Streamlit), `dashboard/insights.py` (evaluation rows/filters/CSV, performance overview + charts, key stats, AGENT TRACE STORE graph, evaluation table HTML), `dashboard/soc_model.py` (NetworkX model, timeline, inspection, forensics, attack-story builders), `dashboard/panorama.py` (panorama data + embedded HTML), monitoring endpoints in `backend/app/modules/monitoring/` |
+| M6 - Forensic dashboard | Read-only Streamlit dashboard restricted to three reference elements adapted to persisted missions: **ÉVALUATIONS** (dark filter panel, toolbar with columns/density/CSV export/search and evaluation table with score pills, tool chips, tool-status bars, session IDs and `Voir` action), **PERFORMANCE** (30-day Performance Overview dual-axis chart and four key-statistics cards) and **AGENT TRACE** (chronological agent nodes with status-coloured borders, numbered execution-order edges to a gold-bordered AgentTrace Store reporting the real persisted event count and real M2 chain status, never a simulated hash chain). Backend data comes exclusively from the monitoring API (no direct database access) | `dashboard/app.py` (Streamlit), `dashboard/insights.py` (evaluation rows/filters/CSV, performance overview + charts, key stats, AGENT TRACE STORE graph, evaluation table HTML), `dashboard/soc_model.py` + `dashboard/panorama.py` (mission data preparation for the trace graph), monitoring endpoints in `backend/app/modules/monitoring/` |
 
 Decisions are deterministic: `ALLOW` executes and is audited, `REQUIRE_APPROVAL`
 waits for a human, `DENY` blocks, logs and raises an M4 alert. The LLM never
@@ -64,7 +64,7 @@ Pandas/Plotly, Pytest.
    |---|---|---|
    | `agenttrace-api` | http://127.0.0.1:8000 (docs: `/docs`) | Runs in mode B3 with OPA at `http://opa:8181`, persists evidence to PostgreSQL |
    | `opa` | http://127.0.0.1:8181 | Loads `lab/gateway/policies/agenttrace.rego` |
-   | `agenttrace-dashboard` | http://127.0.0.1:8502 | Streamlit + NetworkX SOC dashboard (six spaces: performance, evaluations, topology, replay, forensics), auto-refresh every 2s by default, authenticated with `AGENTTRACE_MONITORING_TOKEN` |
+   | `agenttrace-dashboard` | http://127.0.0.1:8502 | Streamlit dashboard with three tabs (ÉVALUATIONS, PERFORMANCE, AGENT TRACE), auto-refresh every 2s by default, authenticated with `AGENTTRACE_MONITORING_TOKEN` |
    | `postgres` | internal only | Data volume `pgdata` (decision_log, detection_events, cloudtrail_events, otel_spans) |
 
 The API container runs with `AGENTTRACE_DEMO_MODE=true` to expose the local
@@ -115,7 +115,7 @@ the observed agent chain is verified against the delegation graph, the
 level-2 decision is `ALLOW` at hop 2, CloudTrail records `GetObject` `SUCCESS`
 with no incident, and `scope_escalation_blocked` is `true` (a token exchange
 requesting wider scope is rejected). The mission becomes the selected mission
-in the dashboard and its M2 graph is shown in the panorama.
+in the dashboard and its M2 chain appears in the AGENT TRACE graph.
 
 ### SOC dashboard (Streamlit + NetworkX)
 
@@ -150,9 +150,9 @@ Data processing is separated from display:
   and four key-statistics cards), and `build_agent_trace_graph` /
   `build_trace_graph_html` / `build_evaluations_table_html` (AGENT TRACE
   STORE graph and evaluation table).
-- `dashboard/app.py` renders the six spaces, owns API fetching/caching,
-  shared mission/agent/cursor state, query-param links (`?mission=...&view=...`)
-  and the periodic refresh.
+- `dashboard/app.py` renders the three tabs (ÉVALUATIONS, PERFORMANCE,
+  AGENT TRACE), owns API fetching/caching, the sidebar mission selection,
+  query-param links (`?mission=...&view=...`) and the periodic refresh.
 
 #### Mission selection and controlled refresh
 
@@ -162,10 +162,10 @@ date, persisted evidence counts and per-decision `tool_events`
 (`tool`, `outcome`, `rule_id`) aggregated from the decision journal payloads.
 The newest mission is selected automatically (including when an attack is
 launched from AgentTrace), and the sidebar selector loads every associated
-dataset. Links from the evaluation table (`?mission=<id>&view=topology` for
-`Voir` and `?mission=<id>&view=replay` for `↻`) pin that mission and space
-before the query string is cleared; otherwise a newly persisted mission is
-auto-selected on live refresh. All views are filtered by `mission_id` so
+dataset used by AGENT TRACE. Links from the evaluation table
+(`?mission=<id>&view=graph` for `Voir`) pin that mission and open the AGENT
+TRACE tab before the query string is cleared; otherwise a newly persisted
+mission is auto-selected on live refresh. All views are filtered by `mission_id` so
 evidence from different executions is never mixed.
 
 A live fragment polls the monitoring API every
@@ -177,54 +177,22 @@ appear without a manual reload and without excessive API calls or duplicate
 events. Network errors, unavailable sources, missing token and missions
 without data produce explicit messages.
 
-#### Single-story attack narrative (DE A À Z)
+#### Three functional tabs
 
-OVERVIEW keeps the panoramic scene and tells each selected mission from
-start to finish in one clear section, built only from persisted evidence
-(and clearly labelled scenario reference data when a field is not persisted):
+The Streamlit app intentionally renders only the three reference dashboard
+elements, adapted to real persisted AgentTrace missions (no fabricated data):
 
-- A hero summary reads the attack in order: context (user request from a
-  persisted R7 approval or labelled `ATTACK-01` / `ATTACK-03` /
-  `M2-DELEGATION-CHAIN` scenario reference, active `B0`–`B3` profile,
-  authorised scope with `intent_resources`, `intent_actions` and `max_depth`),
-  agent chain with hops, ordered gateway calls (tool, resource, decision,
-  triggered rule), M4 detection and R7 approval counts, outcome (incident M6
-  or preventive block), violated rule, responsible agent/hop with basis and
-  B0 (successful attack) vs B3 (blocked attack) comparison.
-- A compact 5-step flow shows the same story at a glance: **Demande →
-  Agents → Appels → Décision M5 → Verdict**, with colour-coded tones.
-- The embedded animated panoramic scene remains the FLEET TOPOLOGY scene of
-  the same mission, animated in real timestamp order through intent compiler,
-  agents, gateway, policy engine, MCP tools, simulated storage, CloudTrail,
-  M4 detection and M6 attribution.
-- Three compact cards summarise context & scope, decision & attribution
-  (violated/triggered rule, responsible agent, attribution basis, alerts and
-  approvals) and proofs & B0/B3 comparison (span/decision/detection/CloudTrail
-  counts, M2 chain verification, active vs reference profile, replayable
-  mission-scoped timeline count), plus a button opening TRACE REPLAY.
-- An explicit reminder states that logs, CloudTrail events and storage
-  resources are simulated by the AgentTrace laboratory.
-
-Detailed tables (calls, alerts, approvals, proofs, R1–R7 statuses and raw
-forensic report) remain available in FLEET TOPOLOGY, AGENT INSPECTOR, TRACE
-REPLAY and INCIDENTS / FORENSICS.
-
-#### Six functional spaces
-
-| Space | Content |
+| Tab | Content |
 |---|---|
-| **OVERVIEW** | Single-story A-to-Z narrative (hero summary, 5-step flow, animated panorama, compact context/decision/proofs & B0/B3 cards, replay button, simulated-logs reminder); SOC statistics, selected-mission general state, persisted mission registry (identifier, scenario, profile, execution date, activity, event/span/decision/detection/CloudTrail counts, status, last verdict, last access) and global M4 alerts |
-| **ÉVALUATIONS** | 30-day Performance Overview chart (proofs area, missions bars, evaluations line, dual axes, legend), four key-statistics cards, dark filter panel, table toolbar and evaluation table of persisted missions with score pills, tool chips, tool-status bars, session IDs and actions |
-| **FLEET TOPOLOGY** | AGENT TRACE STORE trace graph (agents → numbered edges → central store with real M2 validation status), interactive NetworkX architecture graph over the five layers, state snapshot at the replay cursor, embedded interactive panorama, and NetworkX node/connection inspector |
-| **AGENT INSPECTOR** | Detailed inspection of agents, roles, parent, mission, held/delegated/required/missing permissions, delegation graph and history, OTel spans, decisions, detections, CloudTrail events and mission events |
-| **TRACE REPLAY** | Chronological timeline of all recorded events and step-by-step replay cursor driving the architecture graph state at that instant |
-| **INCIDENTS / FORENSICS** | M4 alerts, Gateway decisions with R1–R7 rules, prevention vs detection distinction, forensic report from `/monitoring/forensics/{mission_id}`: spans, decisions, detections, CloudTrail, delegations, correlations, verified/unverified chains, incidents and attribution |
+| **ÉVALUATIONS** | Dark filter panel (ÉVALUATION ID, NOM DE L'ÉVALUATION, OUTIL SUIVI, PLAGE DE SCORE, STATUT OUTIL, RÉINITIALISER), toolbar (COLONNES, active-filter/row counter, DENSITÉ, EXPORTER CSV, RECHERCHE) and evaluation table of persisted missions with score pills, tool chips, tool-status progress/percentage/count, session ID and `Voir` action |
+| **PERFORMANCE** | 30-day Performance Overview chart (purple proofs area, blue missions bars, green evaluations line, dual axes, legend) and four key-statistics cards |
+| **AGENT TRACE** | AGENT TRACE STORE graph of the mission selected in the sidebar: chronological agent nodes with status-coloured borders, numbered execution-order edges to a gold-bordered store reporting the real persisted event count and real M2 validation status |
 
-All six spaces share the same selected mission. Selecting an agent in FLEET
-TOPOLOGY (or AGENT INSPECTOR) updates the shared agent and offers direct
-buttons to open its traces in AGENT INSPECTOR and jump the replay cursor to
-its first event in TRACE REPLAY; selecting a node/connection, a rule R1–R7 or
-a resource exposes the corresponding backend evidence.
+The former OVERVIEW, FLEET TOPOLOGY, AGENT INSPECTOR, TRACE REPLAY and
+INCIDENTS / FORENSICS tabs were removed. `dashboard/soc_model.py` and
+`dashboard/panorama.py` remain as data-preparation layers for the trace graph
+(`build_panorama_data`, `agents_inventory`, `normalize_timeline`,
+`forensic_sections`).
 
 #### ÉVALUATIONS — performance overview, key statistics and evaluation table
 
@@ -261,8 +229,7 @@ persisted AgentTrace missions (no fabricated data):
   Statut outil (progress bar, `% succès` computed as ALLOW / total tool
   decisions, cyan call-count badge, detail such as `3/3 ALLOW` or
   `0/1 ALLOW · 1 DENY`), Session ID (`mission_id`) and Actions (`Voir` opens
-  the mission as AGENT TRACE STORE graph in FLEET TOPOLOGY; `↻` opens TRACE
-  REPLAY).
+  the mission as AGENT TRACE STORE graph in the AGENT TRACE tab).
 - **Scoring rules adapted to AgentTrace** — an attack scenario (`ATTACK*`)
   scores `1` when blocked (`last_outcome=DENY` or `last_access=FAILURE` or an
   M4 detection without successful access) and `0` when allowed, succeeded or
@@ -272,8 +239,7 @@ persisted AgentTrace missions (no fabricated data):
 
 #### AGENT TRACE STORE — trace graph
 
-Above the NetworkX architecture graph, FLEET TOPOLOGY renders a compact trace
-graph explaining **who acted, in what order, and what was emitted** for the
+The AGENT TRACE tab renders a compact trace graph explaining **who acted, in what order, and what was emitted** for the
 selected mission:
 
 - **Agent nodes** are ordered chronologically by their first recorded event
@@ -297,112 +263,28 @@ selected mission:
   sequence (who acted when), events emitted into the store, border = status,
   and counters = events of this trace.
 
-#### FLEET TOPOLOGY — 5-layer NetworkX graph
+#### Data model kept for the trace graph
 
-`build_architecture_graph` builds a directed NetworkX graph with 15 nodes and
-15 oriented connections over the five layers:
-
-1. **Intention et identité** — User, M3 Intent Compiler, M1 Identity Registry, Mission Token.
-2. **Délégation** — Main Agent, Sub-agents, Resource Agent, M2 Delegation Registry.
-3. **Contrôle d'accès** — M5 MCP Gateway and the R1–R7 policy engine.
-4. **Exécution** — MCP Server, MCP tools, simulated resources, CloudTrail.
-5. **Détection et investigation** — M4 Detection Engine, OpenTelemetry, Decision Log / PostgreSQL, M6 Forensic Correlation.
-
-Nodes and connections are activated strictly from recorded mission evidence in
-real timestamp order; a component with no evidence stays grey and is never
-coloured for decoration. State colours are constant:
-
-| State | Colour | Meaning |
-|---|---|---|
-| `idle` | grey | inactive / no participation recorded |
-| `active` / `info` | blue | step in progress or executed |
-| `ok` | green | authorised decision |
-| `warn` | amber | pending approval (`REQUIRE_APPROVAL`, distinct from allowed/denied) |
-| `bad` | red | refused access or incident |
-| `responsible` | red | agent/component attributed as responsible |
-
-For an access attempt the graph highlights the path to the MCP Gateway, the
-policy evaluation and the decision: `ALLOW` continues to the tool/resource,
-`DENY` stops precisely at the refused step, `REQUIRE_APPROVAL` remains
-visually pending. The NetworkX inspector lets the analyst select any node or
-connection: agents show identifier, role, parent, mission, permissions and
-delegation; the Gateway and policy engine show associated decisions, the
-triggered rule R1–R7, its objective, evaluated parameters and recorded result;
-resources show access attempts, requesting agent, result and CloudTrail
-events; connections show relation, delegation, transmitted permissions,
-associated trace/span IDs and decision.
-
-#### TRACE REPLAY — timeline and cursor
-
-`normalize_timeline` gathers OpenTelemetry spans, security decisions,
-delegation information, CloudTrail events, M4 detections and persisted
-evidence in chronological order. Every event exposes a timestamp, category,
-mission ID, agent when available, title, detail and fields. The replay cursor
-(slider plus previous/next controls, 0 to N) calls `graph_state_at`: only
-components and connections involved in events up to the cursor are executed;
-future events remain hidden/inactive. The current event panel shows the event
-number, type, timestamp and details, and the timeline table marks each row
-`EXÉCUTÉ`, `COURANT`, `FUTUR` or `MASQUÉ`. A mission with zero events
-displays an explicit absence and no slider; a single-event mission keeps the
-slider functional without configuration errors; multi-event missions replay
-step by step.
-
-#### INCIDENTS / FORENSICS — prevention vs detection and correlation
-
-M4 alerts show identifier (`event_id`), type, severity, timestamp, mission,
-involved agent, resource/outcome, trace/span and detection justification with
-Sigma rules and OWASP/ATLAS mappings. Gateway decisions show
-`ALLOW`/`DENY`/`REQUIRE_APPROVAL` with the R1–R7 rule and available
-justification. The two are explicitly distinguished: a `DENY` is a preventive
-access-control refusal, while an M4 alert is a behaviour identified by the
-detection engine; an attack can be blocked without an M4 alert and a detection
-can happen after an authorised action.
-
-The forensic space reads `/monitoring/forensics/{mission_id}` and presents:
-
-- OpenTelemetry spans with names, IDs, timestamps and parent-child relations;
-- recorded security decisions and M4 detections;
-- CloudTrail events tied to resources;
-- delegation relations (M2 nodes/edges) and agent chains, split into verified
-  and unverified chains with the M2 validation status;
-- correlations between evidence sources, rendered as chains
-  `action ressource → agent initiateur → délégations intermédiaires → décision M5 → trace OTel`
-  when recorded;
-- M6 incidents, origin of the suspicious action, exact deviation step,
-  involved rules and attribution status.
-
-Every section states explicitly when evidence is absent, when a chain cannot
-be verified, or when a correlation is not established (for example no common
-trace/span identifier between OpenTelemetry and CloudTrail). Attribution is
-shown as `ÉTAYÉE` only when the data supports it (M4 detection, M6 incident,
-M5 DENY or persisted attribution); otherwise it is shown as `NON ÉTABLIE` with
-the reason, never presented as certain.
+`dashboard/soc_model.py` still provides the NetworkX architecture model,
+chronological timeline, agent inventory and forensic sections, and
+`dashboard/panorama.py` builds the mission-scoped panorama data consumed by
+the AGENT TRACE graph. These builders are not displayed as separate tabs
+anymore; they only prepare truthful mission evidence for the three tabs.
 
 #### Validation criteria mapping
 
 | Criterion | Where it is covered |
 |---|---|
-| 1. New mission appears automatically | Sidebar `mission_selector` auto-selects new mission IDs on live refresh; mission registry in OVERVIEW |
-| 2. Components/connections activate from recorded events | `build_architecture_graph` + `graph_state_at` in FLEET TOPOLOGY and TRACE REPLAY |
-| 3. Triggered rule and Gateway decision visible | Gateway/policy node inspector, OVERVIEW/INCIDENTS decision panels |
-| 4. Exact blocking step highlighted | Red `bad` state on the refused path and decision evidence in topology/replay |
-| 5. M4 alerts with information/evidence | OVERVIEW alerts, INCIDENTS / FORENSICS M4 cards, trace/span/Sigma mappings |
-| 6. Agent chain and transmitted permissions understandable | Sub-agent edges, M2 delegation records in AGENT INSPECTOR and connection inspector |
-| 7. Chronological replay reconstructs the flow | TRACE REPLAY slider/cursor and state snapshot at each instant |
-| 8. OTel/CloudTrail/decisions/detections correlated when possible | Forensic correlation table and correlation chain panels, with explicit non-established message |
-| 9. Responsible agent/step identified with justified certainty | Forensic attribution, origin and deviation panels (`ÉTAYÉE` / `NON ÉTABLIE`) |
-| 10. Robustness for zero, one or many events | Explicit absences; no replay slider when zero events; single-event replay exercised by tests |
-| 11. Performance overview and key statistics reflect persisted missions | ÉVALUATIONS 30-day dual-axis chart and four cards computed from `/monitoring/missions` evidence |
-| 12. Evaluation table filters, scoring and export work | `build_evaluation_rows` / `filter_evaluation_rows` / `build_evaluation_csv` with ÉVALUATIONS filter panel, toolbar, density, columns and row actions |
-| 13. Trace graph shows who acted, when and what was emitted | AGENT TRACE STORE graph in FLEET TOPOLOGY: chronological agent nodes, numbered execution-order edges, real M2 chain status, no simulated hash chain |
+| 1. New mission appears automatically | Sidebar `mission_selector` auto-selects new mission IDs on live refresh; ÉVALUATIONS and PERFORMANCE recompute from `/monitoring/missions` |
+| 2. Performance overview and key statistics reflect persisted missions | PERFORMANCE 30-day dual-axis chart and four cards computed from `/monitoring/missions` evidence |
+| 3. Evaluation table filters, scoring and export work | `build_evaluation_rows` / `filter_evaluation_rows` / `build_evaluation_csv` with ÉVALUATIONS filter panel, toolbar, density, columns and `Voir` action |
+| 4. Trace graph shows who acted, when and what was emitted | AGENT TRACE STORE graph in AGENT TRACE: chronological agent nodes, numbered execution-order edges, real M2 chain status, no simulated hash chain |
+| 5. Mission pinned from the table | `Voir` links to `?mission=<id>&view=graph`, selecting the mission and opening AGENT TRACE before the query string is cleared |
+| 6. Empty or missing evidence | Explicit absence messages or an empty store graph, never an invented chain |
 
-Tests: `backend/tests/test_soc_model.py` covers the NetworkX graph, cursor
-state, timeline, agent inventory, node/edge inspection, forensic sections,
-the A-to-Z narrative builders (request fallback/approval, active
-profile, scope, agents/tools/delegations, R1–R7, ordered calls and CloudTrail
-fallback, verdict/rule/responsible hop/proofs, mission-scoped timeline,
-B0 vs B3 comparison, simulated-logs disclaimer, explicit absences) and HTML
-escaping; `backend/tests/test_insights.py` covers evaluation scoring and
+Tests: `backend/tests/test_soc_model.py` covers the data builders used by the
+dashboard (timeline, agent inventory, forensic sections, explicit absences and
+HTML escaping); `backend/tests/test_insights.py` covers evaluation scoring and
 filters, CSV export, table HTML and escaping, 30-day performance overview,
 chart/key-statistics HTML, and AGENT TRACE STORE statuses, edges, store
 verification and escaping; `backend/tests/test_panorama.py` covers the

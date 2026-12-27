@@ -1470,8 +1470,7 @@ def build_evaluations_table_html(
     body = []
     for row in rows:
         mission_id = _str(row.get("missionId"))
-        quote = urlencode({"mission": mission_id, "view": "topology"})
-        replay_quote = urlencode({"mission": mission_id, "view": "replay"})
+        quote = urlencode({"mission": mission_id, "view": "graph"})
         cells = []
         for key, _label in headers:
             if key == "timestamp":
@@ -1551,9 +1550,6 @@ def build_evaluations_table_html(
                     '<td class="ev-actions">'
                     f'<a class="ev-action ev-action-primary" '
                     f'href="?{escape(quote)}">Voir</a>'
-                    f'<a class="ev-action ev-action-icon" '
-                    f'href="?{escape(replay_quote)}" '
-                    f'title="Rejouer dans TRACE REPLAY">↻</a>'
                     '</td>'
                 )
         body.append(f'<tr>{"".join(cells)}</tr>')
@@ -1567,8 +1563,7 @@ def build_evaluations_table_html(
     total = len(rows) if total_rows is None else _int(total_rows)
     footer = (
         f'<div class="ev-table-footer">{len(rows)} évaluation(s) affichée(s) '
-        f'sur {total} · Voir ouvre FLEET TOPOLOGY (graphe AGENT TRACE STORE) · '
-        f'↻ ouvre TRACE REPLAY</div>'
+        f'sur {total} · Voir ouvre AGENT TRACE pour la mission</div>'
     )
     return (
         f'<div class="ev-table-wrap {density_class}">'
