@@ -18,14 +18,18 @@ from insights import (
     COLUMNS_ESSENTIAL,
     DENSITY_COMPACT,
     DENSITY_COMFORT,
+    build_agent_trace_graph,
     build_evaluation_csv,
     build_evaluation_rows,
     build_evaluations_table_html,
     build_key_stats_html,
     build_performance_html,
     build_performance_overview,
+    build_trace_graph_html,
     filter_evaluation_rows,
 )
+from panorama import build_panorama_data
+from soc_model import agents_inventory, forensic_sections, normalize_timeline
 
 
 # ============================================================
@@ -33,7 +37,7 @@ from insights import (
 # ============================================================
 
 st.set_page_config(
-    page_title="AgentTrace | Évaluations · Performance",
+    page_title="AgentTrace | Agent Trace · Évaluations · Performance",
     page_icon="◈",
     layout="wide",
     initial_sidebar_state="collapsed",
@@ -487,9 +491,35 @@ def safe_list(data, key):
     return value if isinstance(value, list) else []
 
 
-def missions_signature(data):
+def as_dict(value):
+    return value if isinstance(value, dict) else {}
+
+
+def mission_items_of(data):
+    return [item for item in safe_list(data, "missions") if isinstance(item, dict)]
+
+
+def mission_ids_from(data):
+    ids = []
+    for item in mission_items_of(data):
+        mission_id = item.get("mission_id")
+        if isinstance(mission_id, str) and mission_id and mission_id not in ids:
+            ids.append(mission_id)
+    return ids
+
+
+def selected_mission_entry(missions, mission_id):
+    if not mission_id:
+        return {}
+    for item in mission_items_of(missions):
+        if item.get("mission_id") == mission_id:
+            return item
+    return {}
+
+
+def live_signature(*payloads):
     return hashlib.sha256(
-        json.dumps(data, sort_keys=True, default=str).encode("utf-8")
+        json.dumps(payloads, sort_keys=True, default=str).encode("utf-8")
     ).hexdigest()
 
 
@@ -498,7 +528,61 @@ def missions_signature(data):
 # ============================================================
 
 missions_data, missions_error = api_get("/monitoring/missions")
-st.session_state["missions_signature"] = missions_signature(missions_data)
+mission_ids = mission_ids_from(missions_data)
+selected_mission = mission_ids[0] if mission_ids else None
+
+alerts_data, _alerts_error = api_get(
+    "/monitoring/alerts",
+    params={"limit": 200, "offset": 0},
+)
+approvals_data, _approvals_error = api_get("/monitoring/approvals")
+rules_data, _rules_error = api_get("/monitoring/rules")
+forensic_raw, forensic_error = (
+    api_get(f"/monitoring/forensics/{selected_mission}")
+    if selected_mission
+    else (None, None)
+)
+forensic_data = as_dict(forensic_raw)
+mission_entry = selected_mission_entry(missions_data, selected_mission)
+
+panorama_data = build_panorama_data(
+    selected_mission,
+    forensic_data,
+    safe_list(alerts_data, "alerts"),
+    safe_list(approvals_data, "approvals"),
+    safe_list(rules_data, "rules"),
+    mission_entry,
+)
+timeline = normalize_timeline(
+    panorama_data,
+    forensic=forensic_data,
+    mission_id=selected_mission,
+)
+agents = agents_inventory(
+    panorama_data,
+    forensic=forensic_data,
+    mission_id=selected_mission,
+)
+forensic_view = forensic_sections(
+    forensic_data,
+    panorama_data,
+    selected_mission,
+)
+trace_graph = build_agent_trace_graph(
+    panorama_data,
+    forensic_view=forensic_view,
+    agents=agents,
+    timeline=timeline,
+    mission=mission_entry,
+)
+
+st.session_state["live_signature"] = live_signature(
+    missions_data,
+    alerts_data,
+    approvals_data,
+    rules_data,
+    forensic_raw,
+)
 
 
 # ============================================================
@@ -510,7 +594,7 @@ st.markdown(
     <div class="topline">
       <div>
         <div class="brand">AGENT<span>TRACE</span></div>
-        <div class="eyebrow">ÉVALUATIONS · PERFORMANCE</div>
+        <div class="eyebrow">AGENT TRACE · ÉVALUATIONS · PERFORMANCE</div>
       </div>
       <div style="text-align:right">
         <span class="status status-green">READ-ONLY CONSOLE</span>
@@ -527,28 +611,52 @@ st.markdown(
 # ============================================================
 
 @st.fragment(run_every=REFRESH_SECONDS)
-def auto_refresh_status():
+def auto_refresh_status(selected_mission):
     live_missions, _ = _request("/monitoring/missions")
-    signature = missions_signature(live_missions)
-    if signature != st.session_state.get("missions_signature"):
-        st.session_state["missions_signature"] = signature
+    live_ids = mission_ids_from(live_missions)
+    live_selected = (
+        selected_mission
+        if selected_mission in live_ids
+        else (live_ids[0] if live_ids else None)
+    )
+    live_alerts, _ = _request(
+        "/monitoring/alerts",
+        params={"limit": 200, "offset": 0},
+    )
+    live_approvals, _ = _request("/monitoring/approvals")
+    live_rules, _ = _request("/monitoring/rules")
+    live_forensic, _ = (
+        _request(f"/monitoring/forensics/{live_selected}")
+        if live_selected
+        else (None, None)
+    )
+    signature = live_signature(
+        live_missions,
+        live_alerts,
+        live_approvals,
+        live_rules,
+        live_forensic,
+    )
+    if signature != st.session_state.get("live_signature"):
+        st.session_state["live_signature"] = signature
         api_get.clear()
         st.rerun(scope="app")
 
     checked = datetime.now().strftime("%H:%M:%S")
+    mission_label = selected_mission or "—"
     st.markdown(
         f"""
         <div class="livebar">
           <span class="live-dot"></span>
           <span>LIVE · RAFRAÎCHISSEMENT AUTOMATIQUE {REFRESH_SECONDS:g}s</span>
-          <span class="live-meta">Dernière vérification {checked}</span>
+          <span class="live-meta">Dernière vérification {checked} · Dernière mission {mission_label}</span>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
 
-auto_refresh_status()
+auto_refresh_status(selected_mission)
 
 
 if not MONITORING_TOKEN:
@@ -559,6 +667,32 @@ if not MONITORING_TOKEN:
 
 if missions_error:
     st.warning(f"Registre des missions indisponible : {missions_error}")
+
+
+# ============================================================
+# AGENT TRACE STORE — auto-refreshed panoramic trace graph
+# ============================================================
+
+def render_trace_graph(trace_graph, selected_mission, forensic_error):
+    st.markdown(
+        '<div class="section-title">AGENT TRACE STORE · QUI A AGI, QUAND, ET CE QUI A ÉTÉ ÉMIS</div>',
+        unsafe_allow_html=True,
+    )
+    if not selected_mission:
+        st.info(
+            "Aucune mission persistée : le graphe AGENT TRACE STORE "
+            "apparaîtra dès la première mission enregistrée."
+        )
+        return
+    if forensic_error:
+        st.warning(
+            f"Rapport forensic indisponible pour {selected_mission} : {forensic_error}"
+        )
+    components.html(
+        build_trace_graph_html(trace_graph),
+        height=620,
+        scrolling=False,
+    )
 
 
 # ============================================================
@@ -656,8 +790,10 @@ def render_performance(missions_data):
 
 
 # ============================================================
-# SINGLE PAGE — ÉVALUATIONS THEN PERFORMANCE
+# SINGLE PAGE — AGENT TRACE STORE, ÉVALUATIONS THEN PERFORMANCE
 # ============================================================
+
+render_trace_graph(trace_graph, selected_mission, forensic_error)
 
 render_evaluations(missions_data)
 
