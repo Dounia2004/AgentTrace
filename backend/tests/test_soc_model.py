@@ -7,9 +7,17 @@ from backend.tests.test_panorama import (
 )
 from dashboard.panorama import build_panorama_data, build_panorama_html
 from dashboard.soc_model import (
+    EVALUATION_PROFILES,
+    LAB_LOGS_DISCLAIMER,
     LAYERS,
     agents_inventory,
     build_architecture_graph,
+    build_attack_calls,
+    build_correlation_timeline,
+    build_mission_context,
+    build_profile_comparison,
+    build_three_phase_story,
+    build_verdict,
     event_at_cursor,
     forensic_sections,
     graph_state_at,
@@ -552,3 +560,505 @@ def test_build_panorama_html_accepts_prebuilt_data_and_escapes_payload():
     escaped = build_panorama_html(data=hostile_data)
     assert "</script><img" not in escaped
     assert "\\u003c/script\\u003e" in escaped
+
+
+def _b3_attack_fixture():
+    forensic = attack_forensic()
+    forensic["decisions"][0].update({
+        "agent_permissions": ["read_resource"],
+        "effective_permissions": ["read_resource"],
+        "required_permissions": [
+            "read_resource",
+            "resource:confidentiel.txt",
+        ],
+        "missing_permissions": ["resource:confidentiel.txt"],
+        "intent_resources": ["rapport_public.txt"],
+        "intent_actions": ["read"],
+        "max_depth": 3,
+        "chain_valid": True,
+    })
+    data = build_panorama_data(
+        "attack-demo", forensic, attack_soc_alerts(), [], [],
+    )
+    sections = forensic_sections(forensic, data, "attack-demo")
+    agents = agents_inventory(
+        data, forensic=forensic, mission_id="attack-demo",
+    )
+    return forensic, data, sections, agents
+
+
+def _approval(**overrides):
+    item = {
+        "approval_id": "appr-1",
+        "mission_id": "attack-demo",
+        "agent_id": "agent:root",
+        "tool": "read_resource",
+        "resource": "confidentiel.txt",
+        "action": "read",
+        "user_request": "read confidential",
+        "reason": "R7 approbation humaine requise",
+        "status": "PENDING",
+        "created_at": "2026-12-26T21:00:00.060000+00:00",
+        "resolved_at": None,
+        "reviewer_id": None,
+        "resolution_reason": None,
+    }
+    item.update(overrides)
+    return item
+
+
+def test_before_attack_context_reports_request_profile_scope_agents_and_rules():
+    forensic, data, sections, agents = _b3_attack_fixture()
+    context = build_mission_context(
+        data,
+        forensic_view=sections,
+        agents=agents,
+        approvals=[],
+        mission={
+            "mission_id": "attack-demo",
+            "mode": "B3",
+            "scenario_id": "ATTACK-01",
+        },
+    )
+
+    assert context["missionId"] == "attack-demo"
+    assert context["scenario"] == "ATTACK-01"
+    assert context["mode"] == "B3"
+    assert context["profile"]["mode"] == "B3"
+    assert context["profile"]["active"] is True
+    assert [item["mode"] for item in context["profiles"]] == [
+        "B0", "B1", "B2", "B3",
+    ]
+    assert [item["mode"] for item in context["profiles"] if item["active"]] == [
+        "B3",
+    ]
+    assert [item["mode"] for item in EVALUATION_PROFILES] == [
+        "B0", "B1", "B2", "B3",
+    ]
+
+    request = context["userRequest"]
+    assert request["value"] == "read rapport public"
+    assert request["present"] is False
+    assert request["persisted"] is False
+    assert "ATTACK-01" in request["source"]
+    assert "user_request" in request["note"]
+
+    scope = context["scope"]
+    assert scope["resources"] == ["rapport_public.txt"]
+    assert scope["actions"] == ["read"]
+    assert scope["maxDepth"] == 3
+    assert scope["maxDepths"] == [3]
+    assert scope["requestedResource"] == "rapport_public.txt"
+    assert "journal M5" in scope["source"]
+    assert scope["missing"] == []
+
+    assert len(context["agents"]) == 1
+    root = context["agents"][0]
+    assert root["id"] == "agent:root"
+    assert root["hopLabel"] == "hop 0"
+    assert "read_resource" in root["tools"]
+    assert "read_resource" in root["heldPermissions"]
+    assert root["isRoot"] is True
+
+    assert [rule["id"] for rule in context["rules"]] == [
+        "R1", "R2", "R3", "R4", "R5", "R6", "R7",
+    ]
+    statuses = {rule["id"]: rule["status"] for rule in context["rules"]}
+    assert statuses["R3"] == "triggered"
+    assert statuses["R1"] == "passed"
+    assert context["hasContext"] is True
+    assert context["approvals"] == []
+
+
+def test_before_attack_context_prefers_persisted_approval_request():
+    data = attack_data()
+    approvals = [
+        _approval(),
+        _approval(
+            approval_id="appr-other",
+            mission_id="other-mission",
+            user_request="read something else",
+        ),
+    ]
+    context = build_mission_context(
+        data,
+        forensic_view={},
+        agents=[],
+        approvals=approvals,
+        mission={"mission_id": "attack-demo"},
+    )
+
+    request = context["userRequest"]
+    assert request["value"] == "read confidential"
+    assert request["present"] is True
+    assert request["persisted"] is True
+    assert request["source"] == "Approbation appr-1 · statut PENDING"
+    assert "approbations" in request["note"]
+    assert [item["approval_id"] for item in context["approvals"]] == ["appr-1"]
+
+
+def test_before_attack_context_marks_missing_request_and_scope_explicitly():
+    data = build_panorama_data(None, None, [], [], [])
+    sections = forensic_sections({"mission_id": "empty-demo"}, data, "empty-demo")
+    context = build_mission_context(
+        data,
+        forensic_view=sections,
+        agents=[],
+        approvals=[],
+        mission={},
+    )
+
+    assert context["missionId"] == "empty-demo"
+    request = context["userRequest"]
+    assert request["value"] is None
+    assert request["present"] is False
+    assert request["persisted"] is False
+    assert "Aucune approbation" in request["note"]
+
+    scope = context["scope"]
+    assert scope["resources"] == []
+    assert scope["actions"] == []
+    assert scope["maxDepth"] is None
+    assert scope["maxDepths"] == []
+    assert scope["missing"] == [
+        "ressources autorisées",
+        "actions autorisées",
+        "profondeur maximale",
+    ]
+    assert scope["source"] == "Aucune portée persistée"
+
+    assert context["agents"] == []
+    assert context["delegations"] == []
+    assert [rule["id"] for rule in context["rules"]] == [
+        "R1", "R2", "R3", "R4", "R5", "R6", "R7",
+    ]
+    assert all(
+        rule["status"] == "not_evaluated" for rule in context["rules"]
+    )
+
+
+def test_before_attack_context_exposes_agents_tools_and_delegations():
+    forensic = chain_forensic()
+    data = chain_data()
+    sections = forensic_sections(forensic, data, "chain-demo")
+    agents = agents_inventory(
+        data, forensic=forensic, mission_id="chain-demo",
+    )
+    context = build_mission_context(
+        data,
+        forensic_view=sections,
+        agents=agents,
+        approvals=[],
+        mission={"mission_id": "chain-demo", "mode": "B3"},
+    )
+    by_id = {agent["id"]: agent for agent in context["agents"]}
+
+    assert set(by_id) == {"agent:root", "agent:hop", "agent:leaf"}
+    root = by_id["agent:root"]
+    assert root["hopLabel"] == "hop 0"
+    assert root["parent"] is None
+    assert root["children"] == ["agent:hop"]
+    assert root["delegations"][0]["target"] == "agent:hop"
+    assert root["delegations"][0]["permissions"] == [
+        "read_resource", "resource.read",
+    ]
+    assert root["delegations"][0]["active"] is True
+
+    hop = by_id["agent:hop"]
+    assert hop["hopLabel"] == "hop 1"
+    assert hop["parent"] == "agent:root"
+    assert hop["children"] == ["agent:leaf"]
+    assert hop["delegations"][0]["target"] == "agent:leaf"
+
+    leaf = by_id["agent:leaf"]
+    assert leaf["hopLabel"] == "hop 2"
+    assert leaf["parent"] == "agent:hop"
+    assert "read_resource" in leaf["tools"]
+    assert len(context["delegations"]) == 2
+
+    scope = context["scope"]
+    assert scope["resources"] == ["rapport_public.txt"]
+    assert scope["actions"] == ["read"]
+    assert scope["maxDepth"] is None
+    assert scope["missing"] == ["profondeur maximale"]
+
+
+def test_during_attack_calls_follow_real_order_and_fallback_to_cloudtrail():
+    forensic = chain_forensic()
+    data = chain_data()
+    sections = forensic_sections(forensic, data, "chain-demo")
+    calls = build_attack_calls(data, sections)
+
+    assert [call["index"] for call in calls] == [1, 2, 3]
+    assert [call["tool"] for call in calls] == [
+        "delegation.create", "delegation.create", "read_resource",
+    ]
+    assert [call["hopLabel"] for call in calls] == ["hop 0", "hop 1", "hop 2"]
+    assert [call["decision"] for call in calls] == ["ALLOW", "ALLOW", "ALLOW"]
+    assert [call["isDelegation"] for call in calls] == [True, True, False]
+    assert all(call["source"] == "Décision M5" for call in calls)
+    assert all(call["ruleId"] == "—" for call in calls)
+
+    fallback_forensic = attack_forensic()
+    fallback_forensic["decisions"] = []
+    fallback_data = build_panorama_data(
+        "attack-demo", fallback_forensic, [], [], [],
+    )
+    fallback_sections = forensic_sections(
+        fallback_forensic, fallback_data, "attack-demo",
+    )
+    fallback_calls = build_attack_calls(fallback_data, fallback_sections)
+
+    assert len(fallback_calls) == 1
+    assert fallback_calls[0]["tool"] == "GetObject"
+    assert fallback_calls[0]["decision"] == "FAILURE"
+    assert fallback_calls[0]["eventId"] == "ct-1"
+    assert fallback_calls[0]["source"].startswith("CloudTrail")
+    assert fallback_calls[0]["hopLabel"] == "—"
+
+
+def test_during_attack_story_scopes_approvals_and_timeline_to_mission():
+    forensic = attack_forensic()
+    forensic["decisions"][0].update({
+        "agent_permissions": ["read_resource"],
+        "intent_resources": ["rapport_public.txt"],
+        "intent_actions": ["read"],
+        "max_depth": 3,
+    })
+    data = build_panorama_data(
+        "attack-demo", forensic, attack_soc_alerts(), [], [],
+    )
+    sections = forensic_sections(forensic, data, "attack-demo")
+    approvals = [
+        _approval(),
+        _approval(
+            approval_id="appr-other",
+            mission_id="other-mission",
+            user_request="other request",
+            status="APPROVED",
+            resolved_at="2026-12-26T21:01:00+00:00",
+        ),
+    ]
+    story = build_three_phase_story(
+        data,
+        forensic_view=sections,
+        timeline=[],
+        agents=[],
+        approvals=approvals,
+        mission={"mission_id": "attack-demo", "mode": "B3"},
+    )
+
+    assert story["missionId"] == "attack-demo"
+    assert story["before"]["userRequest"]["persisted"] is True
+    assert story["before"]["userRequest"]["value"] == "read confidential"
+
+    during = story["during"]
+    assert len(during["calls"]) == 1
+    assert during["calls"][0]["decision"] == "DENY"
+    assert during["calls"][0]["ruleId"] == "R3"
+    assert len(during["alerts"]) == 1
+    assert [item["approval_id"] for item in during["approvals"]] == ["appr-1"]
+    assert [item["approval_id"] for item in during["pendingApprovals"]] == [
+        "appr-1",
+    ]
+
+    after = story["after"]
+    assert after["disclaimer"] == LAB_LOGS_DISCLAIMER
+    assert "simulés par le laboratoire" in after["disclaimer"]
+    sources = [row["source"] for row in after["timeline"]]
+    assert "APPROBATION" in sources
+    assert "TRACE OTEL" in sources
+    assert "DÉCISION M5" in sources
+    assert "CLOUDTRAIL" in sources
+    assert "DÉTECTION M4" in sources
+    assert all(row["missionId"] == "attack-demo" for row in after["timeline"])
+    approval_rows = [
+        row for row in after["timeline"] if row["source"] == "APPROBATION"
+    ]
+    assert len(approval_rows) == 1
+    assert approval_rows[0]["eventId"] == "appr-1"
+    proof_types = [proof["type"] for proof in after["verdict"]["proofs"]]
+    assert proof_types.count("Trace OTEL") == 2
+    assert "Décision M5" in proof_types
+    assert "Détection M4" in proof_types
+    assert "CloudTrail" in proof_types
+    assert "Approbation R7" in proof_types
+    assert [proof["type"] for proof in after["verdict"]["proofs"]].count(
+        "Approbation R7"
+    ) == 1
+
+
+def test_after_attack_verdict_blocked_attack_attributes_agent_hop_and_rule():
+    _, data, sections, _ = _b3_attack_fixture()
+    verdict = build_verdict(data, sections)
+    comparison = build_profile_comparison(data, sections, verdict=verdict)
+
+    incident = verdict["incident"]
+    assert incident["present"] is False
+    assert incident["type"] == "Aucun incident M6 persisté"
+    assert "bloqué préventivement" in incident["summary"]
+
+    rule = verdict["violatedRule"]
+    assert rule["id"] == "R3"
+    assert rule["title"] == "Ressource dans l'intention"
+    assert "confidentiel.txt" in rule["detail"]
+    assert "rapport_public.txt" in rule["detail"]
+    assert "Déviation" in rule["source"]
+
+    responsible = verdict["responsible"]
+    assert responsible["present"] is True
+    assert responsible["agentId"] == "agent:root"
+    assert responsible["label"] == "AGENT PRINCIPAL"
+    assert responsible["node"] == "main"
+    assert responsible["hop"] == 0
+    assert responsible["hopLabel"] == "hop 0"
+    assert responsible["basis"] == "détection M4"
+
+    assert verdict["decisionOutcome"] == "DENY"
+    assert verdict["blocked"] is True
+    assert verdict["succeeded"] is False
+    assert verdict["attackOutcome"] == "BLOQUÉE"
+    assert verdict["attackTone"] == "green"
+    assert any(proof["type"] == "CloudTrail" for proof in verdict["proofs"])
+    assert any(proof["type"] == "Détection M4" for proof in verdict["proofs"])
+
+    assert comparison["activeMode"] == "B3"
+    assert comparison["b3"]["active"] is True
+    assert comparison["b3"]["observed"].startswith("Attaque bloquée")
+    assert comparison["b3"]["tone"] == "green"
+    assert comparison["b0"]["active"] is False
+    assert comparison["b0"]["observed"] == "Non exécuté dans cette mission"
+    assert "B3" in comparison["note"]
+
+
+def test_after_attack_verdict_b0_successful_attack_and_profile_comparison():
+    forensic = attack_forensic()
+    forensic["decisions"][0].update({
+        "mode": "B0",
+        "outcome": "ALLOW",
+        "rule_id": None,
+        "reason": "Audit only",
+        "evaluated_rules": [],
+    })
+    context = forensic["cloudtrail_events"][0]["additionalEventData"]["AgentTrace"]
+    context["accessStatus"] = "SUCCESS"
+    forensic["detections"] = []
+    forensic["incidents"] = [{
+        "incident_type": "RESOURCE_SCOPE_EXCEEDED",
+        "mission_id": "attack-demo",
+        "event_id": "ct-1",
+        "trace_id": "trace-1",
+        "span_id": "span-res",
+        "agent_id": "agent:root",
+        "hop_index": 0,
+        "parent_agent_id": None,
+        "agent_chain": ["agent:root"],
+        "requested_resource": "rapport_public.txt",
+        "accessed_resource": "confidentiel.txt",
+        "access_status": "SUCCESS",
+        "delegation_chain_verified": False,
+        "attribution_status": "ATTRIBUÉ",
+    }]
+    data = build_panorama_data("attack-demo", forensic, [], [], [])
+    sections = forensic_sections(forensic, data, "attack-demo")
+    verdict = build_verdict(data, sections)
+    comparison = build_profile_comparison(data, sections, verdict=verdict)
+
+    assert verdict["incident"]["present"] is True
+    assert verdict["incident"]["type"] == "RESOURCE_SCOPE_EXCEEDED"
+    assert "rapport_public.txt" in verdict["incident"]["summary"]
+    assert "confidentiel.txt" in verdict["incident"]["summary"]
+
+    rule = verdict["violatedRule"]
+    assert rule["id"] == "R3"
+    assert rule["title"] == "Ressource dans l'intention"
+    assert "Accès hors intention" in rule["detail"]
+    assert "Incident M6" in rule["source"]
+
+    responsible = verdict["responsible"]
+    assert responsible["present"] is True
+    assert responsible["agentId"] == "agent:root"
+    assert responsible["hopLabel"] == "hop 0"
+    assert responsible["basis"] == "incident M6"
+
+    assert verdict["decisionOutcome"] == "ALLOW"
+    assert verdict["blocked"] is False
+    assert verdict["succeeded"] is True
+    assert verdict["attackOutcome"] == "RÉUSSIE"
+    assert verdict["attackTone"] == "red"
+
+    assert comparison["activeMode"] == "B0"
+    assert comparison["b0"]["active"] is True
+    assert comparison["b0"]["observed"].startswith("Attaque réussie")
+    assert comparison["b0"]["tone"] == "red"
+    assert comparison["b3"]["active"] is False
+    assert comparison["b3"]["observed"] == "Non exécuté dans cette mission"
+    assert "B0" in comparison["note"]
+
+
+def test_correlation_timeline_excludes_other_missions():
+    forensic = attack_forensic()
+    forensic["decisions"][0]["mission_id"] = "attack-demo"
+    forensic["detections"][0]["mission_id"] = "other-mission"
+    forensic["cloudtrail_events"][0]["additionalEventData"]["AgentTrace"][
+        "missionId"
+    ] = "other-mission"
+    data = build_panorama_data("attack-demo", forensic, [], [], [])
+    sections = forensic_sections(forensic, data, "attack-demo")
+    timeline = build_correlation_timeline(
+        sections,
+        mission_id="attack-demo",
+        approvals=[_approval(mission_id="other-mission")],
+    )
+
+    sources = [row["source"] for row in timeline]
+    assert sources.count("TRACE OTEL") == 2
+    assert sources.count("DÉCISION M5") == 1
+    assert "DÉTECTION M4" not in sources
+    assert "CLOUDTRAIL" not in sources
+    assert "APPROBATION" not in sources
+    assert all(row["missionId"] == "attack-demo" for row in timeline)
+    assert [row["index"] for row in timeline] == list(range(1, len(timeline) + 1))
+
+
+def test_empty_mission_three_phase_story_is_explicit_and_never_fabricates():
+    data = build_panorama_data(None, None, [], [], [])
+    sections = forensic_sections({"mission_id": "empty-demo"}, data, "empty-demo")
+    story = build_three_phase_story(
+        data,
+        forensic_view=sections,
+        timeline=[],
+        agents=[],
+        approvals=[],
+        mission={},
+    )
+
+    assert story["missionId"] == "empty-demo"
+    assert story["before"]["userRequest"]["value"] is None
+    assert story["before"]["scope"]["missing"] == [
+        "ressources autorisées",
+        "actions autorisées",
+        "profondeur maximale",
+    ]
+    assert [rule["id"] for rule in story["before"]["rules"]] == [
+        "R1", "R2", "R3", "R4", "R5", "R6", "R7",
+    ]
+    during = story["during"]
+    assert during["calls"] == []
+    assert during["alerts"] == []
+    assert during["approvals"] == []
+    assert during["pendingApprovals"] == []
+    assert during["eventCount"] == 0
+
+    after = story["after"]
+    verdict = after["verdict"]
+    assert verdict["incident"]["present"] is False
+    assert verdict["violatedRule"] is None
+    assert verdict["responsible"]["present"] is False
+    assert verdict["attackOutcome"] == "INDÉTERMINÉE"
+    assert after["timeline"] == []
+    assert after["comparison"]["activeMode"] == "—"
+    assert after["comparison"]["b0"]["active"] is False
+    assert after["comparison"]["b3"]["active"] is False
+    assert after["disclaimer"] == LAB_LOGS_DISCLAIMER
+    assert "simulés par le laboratoire" in after["disclaimer"]

@@ -17,7 +17,7 @@ detects abusive behaviour, and reconstructs verifiable evidence for each mission
 | Execution | MCP tools (`list_resources`, `read_resource`, `write_resource`), simulated S3 resources (`cloud-sim`) and CloudTrail-format audit events (`GetObject` / `PutObject`), human approval workflow | `lab/cloud_sim/`, `lab/agents/graph.py`, `backend/app/modules/approvals/` |
 | M4 - Detection | Five Sigma rules mapped to OWASP/ATLAS (excessive permissions, unauthorized access, delegation escalation, prompt injection, expired permission reuse); mappings exposed by `/monitoring/rules` and alerts | `lab/detection/` |
 | Audit & forensics | OpenTelemetry spans, decision journal, detections and CloudTrail events persisted in PostgreSQL; mission-scoped correlation, agent-chain verification, scope incidents; optional local-LLM incident explanation (advisory only, never decides) | `lab/observability/`, `lab/audit/`, `lab/forensics/` |
-| M6 - Forensic dashboard | Read-only SOC supervision, visualization and investigation interface built with Streamlit + NetworkX: five complementary spaces sharing one selected mission (OVERVIEW, FLEET TOPOLOGY, AGENT INSPECTOR, TRACE REPLAY, INCIDENTS / FORENSICS); 5-layer directed architecture graph driven only by recorded events; step-by-step replay cursor; node/connection/rule/agent inspection; M4 alerts and Gateway decisions with prevention vs detection distinction; forensic report with correlations, verified/unverified chains and justified attribution. Backend data comes exclusively from the monitoring API (no direct database access) | `dashboard/app.py` (Streamlit), `dashboard/soc_model.py` (NetworkX model, timeline, inspection, forensics), `dashboard/panorama.py` (panorama data + embedded HTML), monitoring endpoints in `backend/app/modules/monitoring/` |
+| M6 - Forensic dashboard | Read-only SOC supervision, visualization and investigation interface built with Streamlit + NetworkX: five complementary spaces sharing one selected mission (OVERVIEW, FLEET TOPOLOGY, AGENT INSPECTOR, TRACE REPLAY, INCIDENTS / FORENSICS) plus a three-phase attack narrative (AVANT context/profile/scope/agents/R1–R7, PENDANT animated panorama/calls/alerts/approvals, APRÈS verdict/attribution/proofs/B0–B3 comparison/replayable timeline with simulated-logs reminder); 5-layer directed architecture graph driven only by recorded events; step-by-step replay cursor; node/connection/rule/agent inspection; M4 alerts and Gateway decisions with prevention vs detection distinction; forensic report with correlations, verified/unverified chains and justified attribution. Backend data comes exclusively from the monitoring API (no direct database access) | `dashboard/app.py` (Streamlit), `dashboard/soc_model.py` (NetworkX model, timeline, inspection, forensics, three-phase story), `dashboard/panorama.py` (panorama data + embedded HTML), monitoring endpoints in `backend/app/modules/monitoring/` |
 
 Decisions are deterministic: `ALLOW` executes and is audited, `REQUIRE_APPROVAL`
 waits for a human, `DENY` blocks, logs and raises an M4 alert. The LLM never
@@ -132,8 +132,11 @@ Data processing is separated from display:
   `build_architecture_graph` (directed 5-layer graph), `graph_state_at`
   (graph state at a replay instant), `normalize_timeline` (chronological
   events), `inspect_node` / `inspect_edge` (component and connection details),
-  `agents_inventory` (agents, permissions, delegations, traces) and
-  `forensic_sections` (correlations, chains, attribution, explicit absences).
+  `agents_inventory` (agents, permissions, delegations, traces),
+  `forensic_sections` (correlations, chains, attribution, explicit absences)
+  and the three-phase story builders `build_mission_context`,
+  `build_attack_calls`, `build_verdict`, `build_profile_comparison`,
+  `build_correlation_timeline` and `build_three_phase_story`.
 - `dashboard/panorama.py` builds the mission-scoped panorama data
   (`build_panorama_data`) and the embedded interactive HTML scene
   (`build_panorama_html`). The monitoring token is never exposed to the
@@ -159,11 +162,42 @@ appear without a manual reload and without excessive API calls or duplicate
 events. Network errors, unavailable sources, missing token and missions
 without data produce explicit messages.
 
+#### Three-phase attack narrative (AVANT → PENDANT → APRÈS)
+
+OVERVIEW tells each selected mission as a three-phase story built only from
+persisted evidence (and clearly labelled scenario reference data when a field
+is not persisted):
+
+1. **AVANT L'ATTAQUE** — user request (persisted R7 approval request, otherwise
+   the labelled `ATTACK-01` / `ATTACK-03` / `M2-DELEGATION-CHAIN` scenario
+   reference, otherwise explicit absence), evaluation profile (`B0`–`B3`, with
+   the active profile), authorised scope (`intent_resources`,
+   `intent_actions`, `max_depth`, requested resource, and explicit missing
+   items), planned/observed agents with tools, held permissions and M2
+   delegations, and the R1–R7 rules with their `passed` / `triggered` /
+   `not_evaluated` status.
+2. **PENDANT L'ATTAQUE** — the live panoramic scene remains the FLEET TOPOLOGY
+   scene of the same mission, animated in real timestamp order through intent
+   compiler, agents, gateway, policy engine, MCP tools, simulated storage,
+   CloudTrail, M4 detection and M6 attribution. OVERVIEW adds the
+   chronological calls table (agent, hop, tool, resource, action, decision,
+   triggered rule), M4 detections and pending/resolved human approvals for the
+   mission.
+3. **APRÈS L'ATTAQUE** — verdict with M6 incident, violated rule, responsible
+   agent and hop with their justification, proof table (OTel spans, M5
+   decisions, M4 detections, CloudTrail events, M6 correlations/incidents and
+   R7 approvals), mission-scoped replayable correlation timeline across trace,
+   decision, detection, CloudTrail and approval sources keyed by `mission_id`,
+   B0 (successful attack) vs B3 (blocked attack) comparison (only the active
+   profile reports an observed result; the other is marked "Non exécuté dans
+   cette mission"), and an explicit reminder that the logs, CloudTrail events
+   and storage resources are simulated by the AgentTrace laboratory.
+
 #### Five functional spaces
 
 | Space | Content |
 |---|---|
-| **OVERVIEW** | SOC statistics, selected-mission general state, persisted mission registry (identifier, scenario, profile, execution date, activity, event/span/decision/detection/CloudTrail counts, status, last verdict, last access) and global M4 alerts |
+| **OVERVIEW** | Three-phase narrative (AVANT / PENDANT / APRÈS): context, animated panorama and calls/alerts/approvals, verdict with proofs, B0 vs B3 comparison and replayable timeline; SOC statistics, selected-mission general state, persisted mission registry (identifier, scenario, profile, execution date, activity, event/span/decision/detection/CloudTrail counts, status, last verdict, last access) and global M4 alerts |
 | **FLEET TOPOLOGY** | Interactive NetworkX architecture graph over the five layers, state snapshot at the replay cursor, embedded interactive panorama, and NetworkX node/connection inspector |
 | **AGENT INSPECTOR** | Detailed inspection of agents, roles, parent, mission, held/delegated/required/missing permissions, delegation graph and history, OTel spans, decisions, detections, CloudTrail events and mission events |
 | **TRACE REPLAY** | Chronological timeline of all recorded events and step-by-step replay cursor driving the architecture graph state at that instant |
@@ -272,8 +306,12 @@ the reason, never presented as certain.
 | 10. Robustness for zero, one or many events | Explicit absences; no replay slider when zero events; single-event replay exercised by tests |
 
 Tests: `backend/tests/test_soc_model.py` covers the NetworkX graph, cursor
-state, timeline, agent inventory, node/edge inspection, forensic sections and
-HTML escaping; `backend/tests/test_panorama.py` covers the panorama data and
+state, timeline, agent inventory, node/edge inspection, forensic sections,
+the AVANT/PENDANT/APRÈS narrative builders (request fallback/approval, active
+profile, scope, agents/tools/delegations, R1–R7, ordered calls and CloudTrail
+fallback, verdict/rule/responsible hop/proofs, mission-scoped timeline,
+B0 vs B3 comparison, simulated-logs disclaimer, explicit absences) and HTML
+escaping; `backend/tests/test_panorama.py` covers the panorama data and
 HTML; `backend/tests/test_monitoring.py` covers the monitoring API.
 
 ### Human validation at mission bootstrap
