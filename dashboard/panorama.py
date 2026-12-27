@@ -4849,34 +4849,6 @@ PANORAMA_HTML = r"""<!DOCTYPE html>
 </style>
 </head>
 <body>
-<div class="hud">
-  <div>
-    <div class="brand">AGENT<span>TRACE</span></div>
-    <div class="eyebrow">VUE PANORAMIQUE · 5 COULOIRS</div>
-  </div>
-  <div class="hud-sep"></div>
-  <div class="hud-item"><span class="hud-label">MISSION</span><span class="hud-value" id="hudMission">—</span></div>
-  <div class="hud-item"><span class="hud-label">MODE / SCÉNARIO</span><span class="hud-value" id="hudMode">—</span></div>
-  <div class="hud-item"><span class="hud-label">PREUVES</span><span class="hud-value" id="hudEvidence">0</span></div>
-  <div class="hud-item"><span class="hud-label">FENÊTRE</span><span class="hud-value" id="hudWindow">—</span></div>
-  <span class="pill tone-idle" id="hudChain">—</span>
-  <span class="pill tone-ok" id="hudLive">LIVE</span>
-  <div class="legend">
-    <span><i style="background:#4a5561"></i>sans preuve</span>
-    <span><i style="background:#e5a542"></i>actif / alerte</span>
-    <span><i style="background:#52bd8b"></i>conforme</span>
-    <span><i style="background:#e16b6b"></i>responsable</span>
-  </div>
-</div>
-
-<div class="story-wrap">
-  <div class="story-head">
-    <div class="panel-label" style="margin:0">RÉCIT D'ATTAQUE · INTENTION → IMPACT / BLOCAGE</div>
-    <span class="pill tone-idle" id="storyVerdict">—</span>
-  </div>
-  <div class="story-flow" id="storyFlow" role="list"></div>
-</div>
-
 <div class="scene-wrap">
   <svg id="scene" viewBox="0 0 1440 870" role="img" aria-label="Scène panoramique AgentTrace en cinq couloirs"></svg>
 </div>
@@ -4896,67 +4868,6 @@ PANORAMA_HTML = r"""<!DOCTYPE html>
     <span class="tl-label" id="tlLabel">—</span>
   </div>
   <div class="tl-track" id="tlTicks"></div>
-</div>
-
-<div class="bottom-grid">
-  <div class="panel">
-    <div class="panel-head">
-      <div>
-        <div class="sel-title" id="selTitle">SÉLECTION</div>
-        <div class="sel-meta" id="selMeta">Cliquer une étape, un nœud ou une flèche pour afficher sa preuve</div>
-      </div>
-      <span class="pill tone-idle" id="selBadge" style="margin-left:auto">—</span>
-    </div>
-    <div class="panel-body" id="evidenceList"></div>
-  </div>
-  <div class="panel">
-    <div class="panel-head">
-      <div class="panel-label" style="margin:0">FLUX DE PREUVES · CHRONOLOGIE</div>
-    </div>
-    <div class="panel-body" id="stream"></div>
-  </div>
-</div>
-
-<div class="ops-grid">
-  <div class="panel">
-    <div class="panel-head">
-      <div class="panel-label" style="margin:0">TENTATIVE SUSPECTE · DÉCISION M5 ET PERMISSIONS</div>
-      <span class="pill tone-idle" id="decisionOutcomePill" style="margin-left:auto">—</span>
-    </div>
-    <div class="panel-body" id="decisionBody"></div>
-  </div>
-  <div class="panel">
-    <div class="panel-head">
-      <div class="panel-label" style="margin:0">BLOCAGE PRÉVENTIF M5 ≠ DÉTECTION M4</div>
-    </div>
-    <div class="panel-body" id="distinctionBody"></div>
-  </div>
-</div>
-
-<div class="ops-grid">
-  <div class="panel">
-    <div class="panel-head">
-      <div class="panel-label" style="margin:0">ALERTES M4 · TYPE, SÉVÉRITÉ, JUSTIFICATION</div>
-      <span class="pill tone-idle" id="alertsPill" style="margin-left:auto">0</span>
-    </div>
-    <div class="panel-body" id="alertsBody"></div>
-  </div>
-  <div class="panel">
-    <div class="panel-head">
-      <div class="panel-label" style="margin:0">ÉVÉNEMENTS CLOUDTRAIL · MISSION, AGENT, RESSOURCE, RÉSULTAT</div>
-      <span class="pill tone-idle" id="ctPill" style="margin-left:auto">0</span>
-    </div>
-    <div class="panel-body" id="ctBody"></div>
-  </div>
-</div>
-
-<div class="forensic-wrap">
-  <div class="story-head">
-    <div class="panel-label" style="margin:0">ANALYSE FORENSIC COMPLÈTE · M6 · CHAÎNE, ORIGINE, DÉVIATION, PREUVES</div>
-    <span class="pill tone-idle" id="forensicChainPill">—</span>
-  </div>
-  <div class="forensic-grid" id="forensicGrid"></div>
-  <div class="soc-answers" id="socAnswers"></div>
 </div>
 
 <script>
@@ -5391,10 +5302,11 @@ function selectTarget(kind, id, userAction = false) {
 }
 
 function renderEvidence(kind, id) {
+  const listEl = document.getElementById("evidenceList");
+  if (!listEl) return;
   const titleEl = document.getElementById("selTitle");
   const metaEl = document.getElementById("selMeta");
   const badgeEl = document.getElementById("selBadge");
-  const listEl = document.getElementById("evidenceList");
   listEl.replaceChildren();
 
   const item = kind === "node"
@@ -5558,11 +5470,12 @@ function selectEvent(index, userAction = true) {
 }
 
 function renderEventEvidence(index) {
+  const listEl = document.getElementById("evidenceList");
+  if (!listEl) return;
   const ev = DATA.events[index];
   const titleEl = document.getElementById("selTitle");
   const metaEl = document.getElementById("selMeta");
   const badgeEl = document.getElementById("selBadge");
-  const listEl = document.getElementById("evidenceList");
   listEl.replaceChildren();
   if (!ev) return;
   titleEl.textContent = ev.title || `Événement #${index + 1}`;
@@ -6206,37 +6119,13 @@ function buildForensic() {
 
 // ---------- Init ----------
 function init() {
-  document.getElementById("hudMission").textContent = DATA.missionId || "AUCUNE MISSION";
-  document.getElementById("hudMode").textContent = `${DATA.mode} · ${DATA.scenario}`;
-  document.getElementById("hudEvidence").textContent = String(DATA.evidenceCount);
-  document.getElementById("hudWindow").textContent = DATA.windowStart !== null && DATA.windowStart !== undefined
-    ? `${fmtTime(DATA.windowStart)} → ${fmtTime(DATA.windowEnd)} · ${fmtDuration(DATA.windowStart, DATA.windowEnd)}`
-    : "—";
-  const chainPill = document.getElementById("hudChain");
-  chainPill.textContent = DATA.chainBadge;
-  chainPill.className = `pill tone-${DATA.chainTone}`;
-
-  buildStory();
-  buildStream();
-  buildDecisionPanel();
-  buildDistinction();
-  buildAlerts();
-  buildCloudtrail();
-  buildForensic();
   initTimeline();
   cursor = 0;
   applyCursor({ flash: false });
 
-  // Default selection: decisive story stage, otherwise the first evidence node.
-  const primaryStage = DATA.story && DATA.story.primary ? storyById[DATA.story.primary] : null;
-  if (primaryStage) {
-    selectTarget("stage", primaryStage.id, false);
-  } else {
-    let defaultTarget = DATA.nodes.find(n => n.responsible) || DATA.nodes.find(n => n.evidence && n.evidence.length);
-    if (!defaultTarget && DATA.missionId) defaultTarget = DATA.nodes.find(n => n.id === "m1");
-    if (defaultTarget) selectTarget("node", defaultTarget.id, false);
-    else selectTarget(null, null, false);
-  }
+  let defaultTarget = DATA.nodes.find(n => n.responsible) || DATA.nodes.find(n => n.evidence && n.evidence.length);
+  if (!defaultTarget && DATA.missionId) defaultTarget = DATA.nodes.find(n => n.id === "m1");
+  if (defaultTarget) selectTarget("node", defaultTarget.id, false);
 
   if (DATA.autoplay && DATA.events.length) {
     setTimeout(() => { if (!playing && cursor === 0) startPlayback(); }, 650);

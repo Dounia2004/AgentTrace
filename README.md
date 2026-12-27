@@ -17,7 +17,7 @@ detects abusive behaviour, and reconstructs verifiable evidence for each mission
 | Execution | MCP tools (`list_resources`, `read_resource`, `write_resource`), simulated S3 resources (`cloud-sim`) and CloudTrail-format audit events (`GetObject` / `PutObject`), human approval workflow | `lab/cloud_sim/`, `lab/agents/graph.py`, `backend/app/modules/approvals/` |
 | M4 - Detection | Five Sigma rules mapped to OWASP/ATLAS (excessive permissions, unauthorized access, delegation escalation, prompt injection, expired permission reuse); mappings exposed by `/monitoring/rules` and alerts | `lab/detection/` |
 | Audit & forensics | OpenTelemetry spans, decision journal, detections and CloudTrail events persisted in PostgreSQL; mission-scoped correlation, agent-chain verification, scope incidents; optional local-LLM incident explanation (advisory only, never decides) | `lab/observability/`, `lab/audit/`, `lab/forensics/` |
-| M6 - Forensic dashboard | Read-only single-page Streamlit dashboard adapted to persisted missions: **VUE PANORAMIQUE DÉTAILLÉE** animée at the top (auto-refreshed 5-lane panoramic scene of the latest persisted mission: HUD, A-to-Z attack story in 6 steps, interactive nodes/edges with selectable details, replay timeline, forensic panels) then **ÉVALUATIONS** auto-refreshed (toolbar with columns, active-filter counter, density, CSV export and search; evaluation table with score pills, tool chips, tool-status progress/percentage/count and session IDs) then **PERFORMANCE** (30-day Performance Overview dual-axis chart and four key-statistics cards). Backend data comes exclusively from the monitoring API (no direct database access) | `dashboard/app.py` (Streamlit), `dashboard/panorama.py` (panoramic data model + animated HTML), `dashboard/insights.py` (evaluation rows/search/CSV, performance overview + charts, key stats, evaluation table HTML), monitoring endpoints in `backend/app/modules/monitoring/` |
+| M6 - Forensic dashboard | Read-only single-page Streamlit dashboard adapted to persisted missions: **VUE PANORAMIQUE DÉTAILLÉE** animée at the top (auto-refreshed 5-lane panoramic scene of the latest persisted mission with its replay timeline; HUD, 6-step story strip and detail/forensic panels removed) then **ÉVALUATIONS** auto-refreshed (toolbar with columns, active-filter counter, density, CSV export and search; evaluation table with score pills, tool chips, tool-status progress/percentage/count and session IDs) then **PERFORMANCE** (30-day Performance Overview dual-axis chart and four key-statistics cards). Backend data comes exclusively from the monitoring API (no direct database access) | `dashboard/app.py` (Streamlit), `dashboard/panorama.py` (panoramic data model + animated HTML), `dashboard/insights.py` (evaluation rows/search/CSV, performance overview + charts, key stats, evaluation table HTML), monitoring endpoints in `backend/app/modules/monitoring/` |
 
 Decisions are deterministic: `ALLOW` executes and is audited, `REQUIRE_APPROVAL`
 waits for a human, `DENY` blocks, logs and raises an M4 alert. The LLM never
@@ -129,13 +129,13 @@ backend (never the databases directly), authenticated with
 
 Data processing is separated from display:
 
-- `dashboard/panorama.py` holds the detailed panoramic data model and the
+- `dashboard/panorama.py` holds the panoramic data model and the
   self-contained animated HTML renderer: `build_panorama_data` (5 lanes,
   nodes/edges, events, story steps, forensic sections) and
-  `build_panorama_html` (HUD, A-to-Z attack story in 6 steps, interactive
-  scene with clickable nodes/edges, replay timeline with REJOUER/PAUSE,
-  selection and forensic panels, CSS keyframe animations, embedded JSON
-  safely escaped).
+  `build_panorama_html` (5-lane animated scene with clickable nodes/edges and
+  the replay timeline with REJOUER/PAUSE, CSS keyframe animations, embedded
+  JSON safely escaped; the HUD, 6-step story strip and detail/forensic panels
+  are not rendered).
 - `dashboard/insights.py` holds the pure builders and self-contained
   HTML/SVG renderers for evaluations and performance: `build_evaluation_rows`
   / `filter_evaluation_rows` / `build_evaluation_csv` (scores, tool chips,
@@ -179,14 +179,16 @@ order:
 
 | Section | Content |
 |---|---|
-| **1. VUE PANORAMIQUE DÉTAILLÉE** | Auto-refreshed animated 5-lane panoramic view of the latest persisted mission: HUD (mission, mode/scenario, proofs, window, M2 chain status, live legend), A-to-Z story in 6 steps (`ATTAQUE`, `VISUALISATION`, `DÉTECTION`, `BLOCAGE`, `ATTRIBUTION`, `PREUVES`), interactive scene where clicking a node, edge, step or event shows its evidence, replay timeline (`⏮ ◀ ▶/PAUSE ▶ ⏭`), selection/decision/alerts/CloudTrail/forensic panels. No mission selector and no external refresh button |
+| **1. VUE PANORAMIQUE DÉTAILLÉE** | Auto-refreshed animated 5-lane panoramic scene of the latest persisted mission: interactive nodes/edges lit step by step, replay timeline (`⏮ ◀ ▶/PAUSE ▶ ⏭`, slider, event ticks). No HUD, no 6-step story strip, no detail/forensic panels, no mission selector and no external refresh button |
 | **2. ÉVALUATIONS** | Auto-refreshed toolbar (COLONNES, active-filter/row counter, DENSITÉ, EXPORTER CSV, RECHERCHE) and evaluation table of persisted missions with score pills, tool chips, tool-status progress/percentage/count and session ID |
 | **3. PERFORMANCE** | 30-day Performance Overview chart (purple proofs area, blue missions bars, green evaluations line, dual axes, legend) and four key-statistics cards |
 
-The standalone AGENT TRACE STORE trace graph, the ÉVALUATIONS page header and
-the dark filter panel are not displayed. The former OVERVIEW, FLEET
-TOPOLOGY, AGENT INSPECTOR, TRACE REPLAY and INCIDENTS / FORENSICS tabs are
-not displayed anymore.
+The HUD, the RÉCIT D'ATTAQUE story strip, all bottom panels (sélection,
+flux de preuves, décision M5, blocage préventif/détection M4, alertes M4,
+CloudTrail, analyse forensic, réponses SOC), the standalone AGENT TRACE STORE
+trace graph, the ÉVALUATIONS page header and the dark filter panel are not
+displayed. The former OVERVIEW, FLEET TOPOLOGY, AGENT INSPECTOR, TRACE
+REPLAY and INCIDENTS / FORENSICS tabs are not displayed anymore.
 
 #### ÉVALUATIONS — scoring and table
 

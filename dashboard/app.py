@@ -650,8 +650,7 @@ if missions_error:
 
 def render_panorama(panorama_data, selected_mission, forensic_error):
     st.markdown(
-        '<div class="section-title">VISUALISATION PANORAMIQUE DÉTAILLÉE · 5 COUCHES '
-        '(CLIQUER SUR UN NŒUD, UNE CONNEXION, UNE ÉTAPE OU UN ÉVÉNEMENT)</div>',
+        '<div class="section-title">VISUALISATION PANORAMIQUE DÉTAILLÉE · 5 COULOIRS · SCÈNE ANIMÉE</div>',
         unsafe_allow_html=True,
     )
     if not selected_mission:
@@ -666,7 +665,7 @@ def render_panorama(panorama_data, selected_mission, forensic_error):
         )
     components.html(
         build_panorama_html(data=panorama_data),
-        height=3100,
+        height=850,
         scrolling=False,
     )
 
