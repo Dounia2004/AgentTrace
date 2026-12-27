@@ -118,6 +118,25 @@ requesting wider scope is rejected). The mission becomes the latest mission
 in the dashboard: its detailed animated panoramic view appears at the top and
 its score appears in the evaluation table.
 
+### Simulate ATTACK-01 from the terminal (defense demo)
+
+With the stack running (`docker compose up -d`, `AGENTTRACE_DEMO_MODE=true`),
+run the standalone script (standard library only):
+
+    .venv/bin/python scripts/attack_01_demo.py
+
+The script calls `POST /forensics/demo/local/attack-01` with
+`X-AgentTrace-Demo: 1` (the agent attempts to read `confidentiel.txt` while
+the mission only requested `rapport_public.txt`) and prints the persisted
+forensic summary: mission id, gateway decision (`DENY`, rule `R3`), Sigma
+detection, CloudTrail event (`GetObject` / `FAILURE`), persisted evidence
+counts, M2 chain status and the outcome (`ATTAQUE BLOQUÉE` in B3). Each run
+persists a new `demo-*` mission; the dashboard polls every 2 seconds, so
+the new mission becomes the latest mission at the top of the evaluation
+table and the animated panorama loads and autoplays it without manual
+refresh. `AGENTTRACE_API_URL` and `AGENTTRACE_DASHBOARD_URL` override the
+default local URLs (`http://127.0.0.1:8000` and `http://127.0.0.1:8502`).
+
 ### SOC dashboard (Streamlit + NetworkX)
 
 The dashboard is an interactive SOC supervision, visualization and forensic
@@ -327,5 +346,6 @@ proposal becomes `REQUIRES_HUMAN_APPROVAL`.
                   cloud simulator, detection rules, observability, forensics,
                   scenarios, evaluation benchmarks, tests
     dashboard/    Streamlit SOC console (M6)
+    scripts/      attack_01_demo.py: terminal demo script for ATTACK-01
     artifacts/    EF-13 and EF-14 benchmark reports
     policies/     (reserved)
