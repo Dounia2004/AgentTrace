@@ -17,30 +17,30 @@ LANES = [
         "n": 1,
         "code": "01",
         "title": "INTENTION & IDENTITÉ",
-        "sub": "UTILISATEUR → M3 → M1",
+        "sub": "UTILISATEUR → M3 → M1 · MISSION TOKEN",
     },
     {
         "n": 2,
         "code": "02",
         "title": "DÉLÉGATION",
-        "sub": "AGENT → SOUS-AGENT A → B",
+        "sub": "AGENT PRINCIPAL → SOUS-AGENTS · M2",
     },
     {
         "n": 3,
         "code": "03",
-        "title": "APPLICATION DES POLITIQUES",
-        "sub": "M5 ↔ R1–R7 · VERDICTS",
+        "title": "CONTRÔLE D'ACCÈS",
+        "sub": "M5 GATEWAY ↔ R1–R7 · VERDICTS",
     },
     {
         "n": 4,
         "code": "04",
         "title": "EXÉCUTION",
-        "sub": "MCP → STOCKAGE → CLOUDTRAIL",
+        "sub": "MCP → OUTILS → RESSOURCES → CLOUDTRAIL",
     },
     {
         "n": 5,
         "code": "05",
-        "title": "AUDIT",
+        "title": "DÉTECTION & INVESTIGATION",
         "sub": "OTEL → DÉCISIONS → M4 → M6",
     },
 ]
@@ -67,14 +67,14 @@ NODE_LAYOUT = {
 NODE_TITLES = {
     "user": "UTILISATEUR",
     "m3": "M3 · COMPILATEUR D'INTENTION",
-    "m1": "M1 · REGISTRE / JETON",
+    "m1": "M1 · REGISTRE / MISSION TOKEN",
     "main": "AGENT PRINCIPAL",
     "sub_a": "SOUS-AGENT A",
     "sub_b": "SOUS-AGENT B",
     "gateway": "M5 · MCP GATEWAY",
     "policy": "MOTEUR DE POLITIQUES · R1–R7",
     "mcp": "OUTILS MCP",
-    "storage": "STOCKAGE SIMULÉ",
+    "storage": "RESSOURCES SIMULÉES",
     "cloudtrail": "ÉVÉNEMENTS CLOUDTRAIL",
     "otel": "TRACES OPENTELEMETRY",
     "decision_log": "JOURNAL DES DÉCISIONS",
@@ -1127,7 +1127,7 @@ def build_panorama_data(
     outcomes_all = [str(d.get("outcome")) for d in decisions_sorted]
     any_deny = "DENY" in outcomes_all
     any_warn = "REQUIRE_APPROVAL" in outcomes_all
-    policy_state = "warn" if (any_deny or any_warn) else ("ok" if decisions_sorted else "idle")
+    policy_state = "bad" if any_deny else ("warn" if any_warn else ("ok" if decisions_sorted else "idle"))
     policy_tone = "bad" if any_deny else ("warn" if any_warn else ("ok" if decisions_sorted else "idle"))
     unique_rules = sorted({
         rule
@@ -1415,7 +1415,7 @@ def build_panorama_data(
         detect_severity or "SANS PREUVE",
         f"{', '.join(detect_types)} · {len(detections_sorted)} événement(s)"
         if detections_sorted else "",
-        "warn" if detections_sorted else "idle",
+        "bad" if detections_sorted else "idle",
         "bad" if detections_sorted and detect_severity in ("HIGH", "CRITICAL") else ("warn" if detections_sorted else "idle"),
         m4_evidence,
     ))
@@ -1730,7 +1730,8 @@ def build_panorama_data(
             if outcomes.count(key)
         )
         state = (
-            "warn" if any(o in ("DENY", "REQUIRE_APPROVAL") for o in outcomes)
+            "bad" if "DENY" in outcomes
+            else "warn" if "REQUIRE_APPROVAL" in outcomes
             else "ok" if outcomes else "active"
         )
         tone = (
@@ -3269,7 +3270,7 @@ def build_panorama_data(
             f"{exec_hop if exec_hop is not None else '—'})."
         )
         s5_just = (
-            f"Décision M5 event_id {focus_dec.get('event_id') or '—'} "
+            f"Décision M5 event_id {_dict(focus_dec).get('event_id') or '—'} "
             f"portée par l'agent {_agent_short(exec_aid)}"
             + (
                 "; CloudTrail principalId "
@@ -4357,15 +4358,17 @@ def build_panorama_html(
     approvals=None,
     rule_catalog=None,
     mission=None,
+    data=None,
 ):
-    data = build_panorama_data(
-        mission_id=mission_id,
-        forensic=forensic,
-        alerts=alerts,
-        approvals=approvals,
-        rule_catalog=rule_catalog,
-        mission=mission,
-    )
+    if data is None:
+        data = build_panorama_data(
+            mission_id=mission_id,
+            forensic=forensic,
+            alerts=alerts,
+            approvals=approvals,
+            rule_catalog=rule_catalog,
+            mission=mission,
+        )
     safe_json = (
         json.dumps(data, ensure_ascii=False)
         .replace("<", "\\u003c")
@@ -4561,7 +4564,7 @@ PANORAMA_HTML = r"""<!DOCTYPE html>
     transition: stroke .25s ease, fill .25s ease, stroke-width .25s ease;
   }
   .node:hover .node-card { stroke: #6f7f8e; }
-  .node-card.state-active { fill: #14181a; stroke: var(--amber); stroke-width: 1.6; }
+  .node-card.state-active { fill: #0f1622; stroke: var(--blue); stroke-width: 1.6; }
   .node-card.state-ok { fill: #101a16; stroke: var(--green); stroke-width: 1.6; }
   .node-card.state-warn { fill: #19160f; stroke: var(--amber); stroke-width: 1.6; }
   .node-card.state-bad { fill: #1b1113; stroke: var(--red); stroke-width: 1.6; }
@@ -4600,7 +4603,7 @@ PANORAMA_HTML = r"""<!DOCTYPE html>
 
   .edge-group { cursor: pointer; }
   .edge-path { fill: none; stroke: var(--idle); stroke-width: 1.4; stroke-dasharray: 4 5; opacity: .55; transition: stroke .25s ease, stroke-width .25s ease, opacity .25s ease; }
-  .edge-path.state-active { stroke: var(--amber); stroke-width: 1.8; stroke-dasharray: none; opacity: .95; }
+  .edge-path.state-active { stroke: var(--blue); stroke-width: 1.8; stroke-dasharray: none; opacity: .95; }
   .edge-path.state-ok { stroke: var(--green); stroke-width: 1.8; stroke-dasharray: none; opacity: .95; }
   .edge-path.state-warn { stroke: var(--amber); stroke-width: 1.8; stroke-dasharray: none; opacity: .95; }
   .edge-path.state-bad { stroke: var(--red); stroke-width: 2.2; stroke-dasharray: none; opacity: 1; filter: drop-shadow(0 0 4px rgba(225,107,107,.65)); }
@@ -4620,7 +4623,7 @@ PANORAMA_HTML = r"""<!DOCTYPE html>
     pointer-events: auto;
     cursor: pointer;
   }
-  .edge-label.state-active { fill: var(--amber); }
+  .edge-label.state-active { fill: var(--blue); }
   .edge-label.state-ok { fill: var(--green); }
   .edge-label.state-warn { fill: var(--amber); }
   .edge-label.state-bad { fill: var(--red); }
@@ -4960,7 +4963,7 @@ PANORAMA_HTML = r"""<!DOCTYPE html>
 const DATA = __PANORAMA_DATA__;
 const NS = "http://www.w3.org/2000/svg";
 const TONE = {
-  idle: "#4a5561", active: "#e5a542", ok: "#52bd8b", warn: "#e5a542",
+  idle: "#4a5561", active: "#6e9ed6", ok: "#52bd8b", warn: "#e5a542",
   bad: "#e16b6b", responsible: "#ff625a", info: "#6e9ed6"
 };
 const nodeById = Object.fromEntries(DATA.nodes.map(n => [n.id, n]));
@@ -5183,7 +5186,8 @@ function edgeDisplayState(edge, cur, update) {
 }
 
 function glowFor(st) {
-  if (st === "active" || st === "warn") return "url(#glow-amber)";
+  if (st === "active" || st === "info") return "url(#glow-blue)";
+  if (st === "warn") return "url(#glow-amber)";
   if (st === "ok") return "url(#glow-green)";
   if (st === "bad" || st === "responsible") return "url(#glow-red)";
   return null;
