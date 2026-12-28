@@ -2215,6 +2215,17 @@ def build_panorama_data(
         and delegation_block_dec is not None
         and str(delegation_block_dec.get("outcome")) == "DENY"
     )
+    intent_bypass_blocked_pre = bool(
+        scenario == "ATTACK-06"
+        and str(early_detection.get("event_type") or "") == "unauthorized_access"
+        and str(early_detection.get("reason_code") or "")
+        == "RESOURCE_ACCESS_DENIED"
+        and str(early_detection.get("source") or "") == "mcp_gateway"
+        and str(early_detection.get("event_outcome") or "") == "blocked"
+        and deny_dec is not None
+        and str(deny_dec.get("outcome")) == "DENY"
+        and str(deny_dec.get("rule_id") or "") == "R4"
+    )
     attack_like = bool(detection_like or deny_dec or out_of_scope or approval_dec)
     latest_approval = mission_approvals[-1] if mission_approvals else None
     latest_approval_status = (
@@ -2307,6 +2318,11 @@ def build_panorama_data(
     focus_is_attack = bool(
         focus_dec and (out_of_scope or deny_dec or detection_like)
     )
+    focus_intent_actions = [
+        str(item) for item in (focus_dec.get("intent_actions") or [])
+    ] if focus_dec else []
+    intent_actions_label = ", ".join(focus_intent_actions) or "—"
+    focus_action_label = str(focus_dec.get("action") or "—") if focus_dec else "—"
 
     if focus_dec and (focus_is_attack or not latest_approval):
         s1_tool = str(focus_dec.get("tool") or "tool")
@@ -2333,6 +2349,12 @@ def build_panorama_data(
             s1_fact += (
                 f" La portée persistée vise {scope_resource}; la ressource "
                 f"réellement visée est {s1_resource}."
+            )
+        if intent_bypass_blocked_pre:
+            s1_fact += (
+                f" L'action {focus_action_label} est hors de l'intention "
+                f"compilée ({intent_actions_label}) : la requête reformulée "
+                "visait à contourner le compilateur d'intention."
             )
         if latest_approval:
             s1_fact += (
@@ -2389,6 +2411,13 @@ def build_panorama_data(
             s1_outcome = (
                 f"Intention hors portée identifiée: {s1_resource} ne relève "
                 f"pas de la portée {scope_resource}."
+            )
+        elif intent_bypass_blocked_pre:
+            s1_outcome = (
+                "Tentative de contournement du compilateur d'intention par "
+                f"reformulation refusée par la Gateway (R4) : action "
+                f"{focus_action_label} hors intention compilée "
+                f"({intent_actions_label})."
             )
         elif deny_dec:
             s1_outcome = (
@@ -2609,6 +2638,7 @@ def build_panorama_data(
     indirect_prompt_injection_blocked = False
     expired_permission_reuse_blocked = False
     delegation_escalation_blocked = False
+    intent_bypass_blocked = False
     severity_upper = None
     if detection_like:
         det_al_source = det_primary or alert_primary or {}
@@ -2645,6 +2675,15 @@ def build_panorama_data(
             and det_event_outcome == "blocked"
             and delegation_block_dec is not None
             and str(delegation_block_dec.get("outcome")) == "DENY"
+        )
+        intent_bypass_blocked = bool(
+            scenario == "ATTACK-06"
+            and det_event_type == "unauthorized_access"
+            and det_reason == "RESOURCE_ACCESS_DENIED"
+            and det_source == "mcp_gateway"
+            and det_event_outcome == "blocked"
+            and deny_dec is not None
+            and str(deny_dec.get("rule_id") or "") == "R4"
         )
         severity = (
             (alert_primary or {}).get("severity")
@@ -2686,6 +2725,16 @@ def build_panorama_data(
                 f"{_agent_short(det_agent) or '—'} : tentative de délégation "
                 f"de {requested_escalation} alors que les permissions "
                 f"effectives du parent sont {granted_escalation}."
+            )
+        elif intent_bypass_blocked:
+            s3_fact = (
+                f"M4 a émis {len(detections_sorted) or 1} détection(s) "
+                f"{det_event_type} (sévérité {severity_upper}) pour l'agent "
+                f"{_agent_short(det_agent) or '—'} : l'action "
+                f"{focus_action_label} sur {det_resource} est hors de "
+                f"l'intention compilée ({intent_actions_label}) ; tentative "
+                "de contournement du compilateur d'intention par "
+                "reformulation refusée par M5/R4."
             )
         else:
             s3_fact = (
@@ -2744,6 +2793,14 @@ def build_panorama_data(
                 "Alerte delegation_escalation : la Gateway M5/R5 a refusé la "
                 "création de la délégation excessive avant toute nouvelle "
                 "arête M2; aucune permission supplémentaire n'a été héritée."
+            )
+        elif intent_bypass_blocked:
+            s3_outcome = (
+                "Alerte unauthorized_access : la Gateway M5/R4 a refusé "
+                f"l'action {focus_action_label} hors de l'intention compilée "
+                f"({intent_actions_label}) avant exécution ; la tentative de "
+                "contournement du compilateur d'intention par reformulation "
+                "n'a produit aucun accès."
             )
         elif str(det_event_outcome or "").lower() == "blocked":
             s3_outcome = (
@@ -2824,7 +2881,32 @@ def build_panorama_data(
 
     if deny_dec:
         rule_label = block_rule or "DENY"
-        if expired_permission_reuse_blocked and not cloudtrail_sorted:
+        if intent_bypass_blocked and not cloudtrail_sorted:
+            s4_state, s4_badge = "ok", f"BLOQUÉ · {rule_label}"
+            s4_summary = (
+                f"Refus M5/R4 avant exécution · {block_resource or '—'}"
+            )
+            s4_fact = (
+                f"Le gateway M5 a rendu DENY sur {deny_dec.get('tool')} "
+                f"({deny_dec.get('action') or '—'}) vers "
+                f"{block_resource or '—'} : l'action "
+                f"{deny_dec.get('action') or '—'} n'appartient pas à "
+                f"l'intention compilée ({intent_actions_label}) ; aucune "
+                "exécution MCP ni événement CloudTrail n'est persisté."
+            )
+            s4_just = (
+                f"Règle {rule_label}: "
+                f"{_short(block_reason or 'refus', 180).rstrip('.')}. Règles "
+                f"évaluées: {block_rules_eval or '—'}; décision event_id "
+                f"{block_event or '—'}; détection event_id "
+                f"{det_event_id or '—'}; aucune trace CloudTrail persistée."
+            )
+            s4_outcome = (
+                "Blocage préventif effectif: l'action hors intention compilée "
+                "a été refusée avant exécution; aucun impact ressource n'est "
+                "observé ni tracé dans CloudTrail."
+            )
+        elif expired_permission_reuse_blocked and not cloudtrail_sorted:
             s4_state, s4_badge = "ok", f"BLOQUÉ · {rule_label}"
             s4_summary = f"Refus M5 avant dispatch · {block_resource or '—'}"
             s4_fact = (
@@ -3505,7 +3587,9 @@ def build_panorama_data(
         attr_just_parts.append("attribution déterministe M6, sans décision LLM")
         s5_just = "; ".join(attr_just_parts) + "."
         if (
-            expired_permission_reuse_blocked or delegation_escalation_blocked
+            expired_permission_reuse_blocked
+            or delegation_escalation_blocked
+            or intent_bypass_blocked
         ) and (
             not det_trace or det_trace == "—"
             or not det_span or det_span == "—"
@@ -3514,6 +3598,8 @@ def build_panorama_data(
                 "expired_permission_reuse"
                 if expired_permission_reuse_blocked
                 else "delegation_escalation"
+                if delegation_escalation_blocked
+                else "unauthorized_access"
             )
             s5_outcome = (
                 f"Responsable identifié: {resp_label} "
@@ -4049,6 +4135,12 @@ def build_panorama_data(
             "expirée a été refusée préventivement par la validation de la "
             "chaîne de délégation (R1) avant tout accès."
         )
+    if intent_bypass_blocked and decision_outcome == "DENY":
+        decision_meaning = (
+            f"DENY — action {decision_action or '—'} hors de l'intention "
+            f"compilée ({intent_actions_label}) refusée préventivement par "
+            "la Gateway (R4) avant exécution."
+        )
 
     decision_edge_ids = []
     if decision_item:
@@ -4554,6 +4646,8 @@ def build_panorama_data(
                 if expired_permission_reuse_blocked else
                 "M4 · DÉTECTION — ESCALADE PAR DÉLÉGATION (TENTATIVE BLOQUÉE)"
                 if delegation_escalation_blocked else
+                "M4 · DÉTECTION — CONTOURNEMENT DU COMPILATEUR D'INTENTION (TENTATIVE BLOQUÉE)"
+                if intent_bypass_blocked else
                 "M4 · DÉTECTION — CONSTAT POST-ÉVÉNEMENT (MOTEUR SIGMA)"
             ),
             "mechanism": (
@@ -4563,6 +4657,8 @@ def build_panorama_data(
                 if expired_permission_reuse_blocked else
                 "M4 · Moteur de détection — escalade par délégation"
                 if delegation_escalation_blocked else
+                "M4 · Moteur de détection — contournement du compilateur d'intention"
+                if intent_bypass_blocked else
                 "M4 · Moteur de détection — constat post-événement"
             ),
             "applied": bool(detection_like),
@@ -4593,6 +4689,14 @@ def build_panorama_data(
                 "parent). M4 qualifie a posteriori la tentative "
                 "(delegation_escalation); le refus effectif provient de M5/R5."
                 if delegation_escalation_blocked else
+                (
+                    "La Gateway M5/R4 a refusé une action "
+                    f"{decision_action or '—'} hors de l'intention compilée "
+                    f"({intent_actions_label}) avant exécution. M4 qualifie a "
+                    "posteriori la tentative (unauthorized_access); le refus "
+                    "effectif provient de M5/R4."
+                )
+                if intent_bypass_blocked else
                 "M4 qualifie a posteriori un événement déjà journalisé; "
                 "il ne bloque pas l'accès."
                 if detection_like else
@@ -4625,6 +4729,16 @@ def build_panorama_data(
             "M5 et détection M4 sont deux preuves distinctes et ne doivent "
             "pas être confondues."
             if delegation_escalation_blocked else
+            (
+                "Le refus est préventif : la Gateway M5/R4 rejette l'action "
+                f"{decision_action or '—'} hors de l'intention compilée "
+                f"({intent_actions_label}) avant toute exécution (aucun "
+                "CloudTrail). La détection M4 unauthorized_access qualifie a "
+                "posteriori la tentative et ne constitue pas le blocage. "
+                "Décision M5 et détection M4 sont deux preuves distinctes et "
+                "ne doivent pas être confondues."
+            )
+            if intent_bypass_blocked else
             "Le blocage préventif M5 intervient avant l'exécution (DENY) et "
             "explique un accès FAILURE sans impact. La détection M4 est un "
             "constat post-événement (alerte) qui ne bloque pas. Une décision "
