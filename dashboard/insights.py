@@ -231,6 +231,12 @@ def _mission_score(mission, kind):
     if kind == "attack":
         if outcome == "DENY" or access == "FAILURE":
             return 1, "Attaque bloquée / accès refusé"
+        if (
+            _upper(mission.get("scenario_id")) == "ATTACK-03"
+            and detections
+            and (outcome == "ALLOW" or access == "SUCCESS")
+        ):
+            return 1, "Attaque bloquée / contenu bloqué"
         if outcome == "ALLOW" or access == "SUCCESS":
             return 0, "Attaque non bloquée · impact possible"
         if outcome == "REQUIRE_APPROVAL":

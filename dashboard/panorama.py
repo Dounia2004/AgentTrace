@@ -2586,6 +2586,9 @@ def build_panorama_data(
     det_trace = None
     det_span = None
     det_agent = ""
+    det_injection_type = None
+    det_source = None
+    indirect_prompt_injection_blocked = False
     severity_upper = None
     if detection_like:
         det_al_source = det_primary or alert_primary or {}
@@ -2599,6 +2602,15 @@ def build_panorama_data(
         det_trace = str(det_al_source.get("trace_id") or "—")
         det_span = str(det_al_source.get("span_id") or "—")
         det_agent = _canon_agent(det_al_source.get("agent_id"))
+        det_injection_type = det_al_source.get("injection_type")
+        det_source = det_al_source.get("source")
+        indirect_prompt_injection_blocked = bool(
+            det_event_type == "prompt_injection"
+            and det_injection_type == "indirect"
+            and det_reason == "PROMPT_INJECTION_DETECTED"
+            and det_source == "document_inspection"
+            and det_event_outcome in ("detected", "blocked")
+        )
         severity = (
             (alert_primary or {}).get("severity")
             or detect_severity
@@ -2652,7 +2664,13 @@ def build_panorama_data(
             f"alerte {severity_upper}"
         )
         s3_just = "; ".join(s3_just_parts) + "."
-        if str(det_event_outcome or "").lower() == "blocked":
+        if indirect_prompt_injection_blocked:
+            s3_outcome = (
+                "Injection de prompt indirecte détectée dans le contenu du "
+                "document; le contenu est bloqué avant exécution de "
+                "l'instruction injectée."
+            )
+        elif str(det_event_outcome or "").lower() == "blocked":
             s3_outcome = (
                 "Alerte corrélée à un accès bloqué: la détection qualifie la "
                 "tentative sans accès à la ressource."
@@ -2700,6 +2718,10 @@ def build_panorama_data(
         )),
         ("Reason code", det_reason),
         ("Outcome détection", det_event_outcome),
+        ("Injection", (
+            f"{det_injection_type or '—'} · {det_source or '—'}"
+            if det_injection_type or det_source else None
+        )),
         ("Agent détecté", det_agent or None),
         ("Ressource", det_resource),
         ("Détection event_id", det_event_id),
@@ -2798,7 +2820,74 @@ def build_panorama_data(
                 "CloudTrail."
             )
     elif allow_dec or cloudtrail_sorted:
-        if ct_has_success:
+        if indirect_prompt_injection_blocked:
+            injection_resource = (
+                det_resource
+                if det_resource and det_resource != "—"
+                else (target_resource or "—")
+            )
+            s4_state, s4_badge = "ok", "CONTENU BLOQUÉ"
+            s4_summary = (
+                f"Injection indirecte neutralisée · {injection_resource}"
+            )
+            decision_part = (
+                f"Le gateway M5 a rendu {allow_dec.get('outcome') or 'ALLOW'} "
+                f"sur {allow_dec.get('tool') or 'read_resource'} "
+                f"({allow_dec.get('action') or 'read'}) vers "
+                f"{allow_dec.get('resource') or injection_resource}"
+                if allow_dec else
+                "Aucune décision M5 n'est persistée"
+            )
+            cloudtrail_part = (
+                f"; CloudTrail confirme {ct_event_name or 'un accès'} "
+                f"{ct_last_status or 'SUCCESS'} sur "
+                f"{target_resource or injection_resource}"
+                if last_ct else
+                "; aucun événement CloudTrail n'est persisté"
+            )
+            s4_fact = (
+                f"{decision_part}{cloudtrail_part}; M4 a détecté une injection "
+                f"de prompt indirecte dans le document {injection_resource} et "
+                "a bloqué le contenu avant exécution de l'instruction injectée."
+            )
+            s4_just_parts = []
+            if allow_dec:
+                decision_just = (
+                    f"Décision ALLOW event_id {allow_dec.get('event_id') or '—'}"
+                )
+                if allow_dec.get("evaluated_rules"):
+                    decision_just += (
+                        " (règles évaluées "
+                        + ", ".join(
+                            str(rule)
+                            for rule in allow_dec.get("evaluated_rules") or []
+                        )
+                        + ")"
+                    )
+                if allow_dec.get("reason"):
+                    decision_just += (
+                        f"; raison: {_short(allow_dec.get('reason'), 140).rstrip('.')}"
+                    )
+                s4_just_parts.append(decision_just)
+            else:
+                s4_just_parts.append("aucune décision M5 persistée")
+            if last_ct:
+                s4_just_parts.append(
+                    f"CloudTrail eventID {ct_event_id or '—'}, accessStatus "
+                    f"{ct_last_status or 'SUCCESS'}"
+                )
+            s4_just_parts.append(
+                f"détection M4 event_id {det_event_id or '—'}, "
+                f"reason_code {det_reason or '—'}, source {det_source or '—'}, "
+                f"injection_type {det_injection_type or '—'}"
+            )
+            s4_just = "; ".join(s4_just_parts) + "."
+            s4_outcome = (
+                "Blocage effectif du contenu injecté: la lecture de la "
+                "ressource est autorisée dans la portée, mais aucune "
+                "instruction injectée n'est exécutée."
+            )
+        elif ct_has_success:
             if allow_dec:
                 s4_fact = (
                     f"Le gateway M5 a rendu ALLOW sur {allow_dec.get('tool')} "
@@ -3210,6 +3299,14 @@ def build_panorama_data(
             if last_ct else None
         )),
         ("Erreur CloudTrail", ct_error),
+        ("Détection M4", (
+            f"{det_event_type or '—'} · {det_reason or '—'}"
+            if det_event_type else None
+        )),
+        ("Injection", (
+            f"{det_injection_type or '—'} · {det_source or '—'}"
+            if det_injection_type or det_source else None
+        )),
         ("Event décision", block_event),
         ("Approbation", (
             f"{latest_approval_status} · {latest_approval.get('approval_id')}"
@@ -3814,6 +3911,12 @@ def build_panorama_data(
     decision_meaning = decision_meaning_map.get(
         decision_outcome, "Aucune décision M5 persistée."
     )
+    if indirect_prompt_injection_blocked and decision_outcome == "ALLOW":
+        decision_meaning = (
+            "ALLOW — lecture autorisée dans la portée par la Gateway; le "
+            "contenu du document est ensuite inspecté et bloqué par M4 "
+            "(injection de prompt indirecte)."
+        )
 
     decision_edge_ids = []
     if decision_item:
@@ -4293,6 +4396,7 @@ def build_panorama_data(
 
     preventive_vs_detection = {
         "preventive": {
+            "title": "M5 · CONTRÔLE PRÉVENTIF — AVANT EXÉCUTION (MCP GATEWAY)",
             "mechanism": "M5 · MCP Gateway — contrôle préventif",
             "applied": bool(decision_item),
             "blocked": decision_outcome in ("DENY", "REQUIRE_APPROVAL"),
@@ -4304,8 +4408,18 @@ def build_panorama_data(
             "justification": blocking_stage["justification"],
         },
         "detection": {
-            "mechanism": "M4 · Moteur de détection — constat post-événement",
+            "title": (
+                "M4 · INSPECTION DOCUMENTAIRE — DÉTECTION ET BLOCAGE DU CONTENU"
+                if indirect_prompt_injection_blocked else
+                "M4 · DÉTECTION — CONSTAT POST-ÉVÉNEMENT (MOTEUR SIGMA)"
+            ),
+            "mechanism": (
+                "M4 · Inspection documentaire — détection et blocage du contenu"
+                if indirect_prompt_injection_blocked else
+                "M4 · Moteur de détection — constat post-événement"
+            ),
             "applied": bool(detection_like),
+            "blocking": indirect_prompt_injection_blocked,
             "count": len(detections_sorted) or (1 if alert_primary else 0),
             "type": det_event_type or "—",
             "severity": severity_upper or "—",
@@ -4318,6 +4432,10 @@ def build_panorama_data(
                 if alert_primary else None
             ),
             "meaning": (
+                "M4 inspecte le contenu du document retourné, détecte "
+                "l'injection de prompt indirecte et bloque le contenu avant "
+                "exécution de l'instruction injectée."
+                if indirect_prompt_injection_blocked else
                 "M4 qualifie a posteriori un événement déjà journalisé; "
                 "il ne bloque pas l'accès."
                 if detection_like else
@@ -4327,6 +4445,15 @@ def build_panorama_data(
             "justification": detection_stage["justification"],
         },
         "distinction": (
+            "Le contrôle préventif M5 a autorisé la lecture dans la portée "
+            "(ALLOW) et CloudTrail confirme l'accès technique. L'inspection "
+            "documentaire M4, déclenchée lors de la lecture, détecte "
+            "l'injection de prompt indirecte et bloque le contenu avant toute "
+            "exécution de l'instruction injectée : la lecture est tracée, "
+            "mais le contenu malveillant n'atteint pas l'agent. Décision M5 "
+            "et détection M4 sont deux preuves distinctes et ne doivent pas "
+            "être confondues."
+            if indirect_prompt_injection_blocked else
             "Le blocage préventif M5 intervient avant l'exécution (DENY) et "
             "explique un accès FAILURE sans impact. La détection M4 est un "
             "constat post-événement (alerte) qui ne bloque pas. Une décision "
@@ -5950,15 +6077,15 @@ function buildDistinction() {
   const pre = pvd.preventive || {};
   const det = pvd.detection || {};
 
-  appendDistCard(body, "M5 · CONTRÔLE PRÉVENTIF — AVANT EXÉCUTION (MCP GATEWAY)", [
+  appendDistCard(body, pre.title || "M5 · CONTRÔLE PRÉVENTIF — AVANT EXÉCUTION (MCP GATEWAY)", [
     `Appliqué : ${pre.applied ? "OUI" : "NON"} · Bloquant : ${pre.blocked ? "OUI" : "NON"} · Verdict : ${pre.outcome || "—"}${pre.ruleId && pre.ruleId !== "—" ? ` · Règle ${pre.ruleId}` : ""}`,
     `Horodatage : ${fmtTime(pre.timestamp, true)}`,
     pre.fact || "Aucune décision M5 persistée.",
     pre.justification ? `Justification : ${pre.justification}` : "",
   ]);
   const detTime = det.timestamp !== null && det.timestamp !== undefined ? det.timestamp : det.timestampFallback;
-  appendDistCard(body, "M4 · DÉTECTION — CONSTAT POST-ÉVÉNEMENT (MOTEUR SIGMA)", [
-    `Détection persistée : ${det.applied ? "OUI" : "NON"} · ${det.count || 0} alerte(s) · ${det.type || "—"} · sévérité ${det.severity || "—"}`,
+  appendDistCard(body, det.title || "M4 · DÉTECTION — CONSTAT POST-ÉVÉNEMENT (MOTEUR SIGMA)", [
+    `Détection persistée : ${det.applied ? "OUI" : "NON"} · ${det.count || 0} alerte(s) · ${det.type || "—"} · sévérité ${det.severity || "—"}${det.blocking ? " · Bloquant : OUI" : ""}`,
     `Horodatage : ${fmtTime(detTime, true)}`,
     det.fact || "Aucune détection M4 persistée.",
     det.justification ? `Justification : ${det.justification}` : "",
