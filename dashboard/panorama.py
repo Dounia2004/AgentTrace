@@ -2202,6 +2202,19 @@ def build_panorama_data(
         and str(scope_resource) != str(target_resource)
     )
     detection_like = bool(detections_sorted or mission_alerts)
+    early_detection = (
+        detections_sorted[-1] if detections_sorted
+        else mission_alerts[-1] if mission_alerts else {}
+    )
+    delegation_escalation_blocked_pre = bool(
+        str(early_detection.get("event_type") or "") == "delegation_escalation"
+        and str(early_detection.get("reason_code") or "")
+        == "PERMISSION_SCOPE_EXCEEDED"
+        and str(early_detection.get("source") or "") == "mcp_gateway"
+        and str(early_detection.get("event_outcome") or "") == "blocked"
+        and delegation_block_dec is not None
+        and str(delegation_block_dec.get("outcome")) == "DENY"
+    )
     attack_like = bool(detection_like or deny_dec or out_of_scope or approval_dec)
     latest_approval = mission_approvals[-1] if mission_approvals else None
     latest_approval_status = (
@@ -2381,6 +2394,11 @@ def build_panorama_data(
             s1_outcome = (
                 "Tentative d'accès refusée par le gateway; l'impact est "
                 "qualifié à l'étape Blocage."
+            )
+        elif delegation_escalation_blocked_pre:
+            s1_outcome = (
+                "Tentative de délégation excessive refusée par la Gateway "
+                "(R5); aucune arête M2 ni permission supplémentaire héritée."
             )
         elif detection_like:
             s1_outcome = (
@@ -2590,6 +2608,7 @@ def build_panorama_data(
     det_source = None
     indirect_prompt_injection_blocked = False
     expired_permission_reuse_blocked = False
+    delegation_escalation_blocked = False
     severity_upper = None
     if detection_like:
         det_al_source = det_primary or alert_primary or {}
@@ -2619,6 +2638,14 @@ def build_panorama_data(
             and det_event_outcome == "blocked"
             and deny_dec is not None
         )
+        delegation_escalation_blocked = bool(
+            det_event_type == "delegation_escalation"
+            and det_reason == "PERMISSION_SCOPE_EXCEEDED"
+            and det_source == "mcp_gateway"
+            and det_event_outcome == "blocked"
+            and delegation_block_dec is not None
+            and str(delegation_block_dec.get("outcome")) == "DENY"
+        )
         severity = (
             (alert_primary or {}).get("severity")
             or detect_severity
@@ -2639,6 +2666,26 @@ def build_panorama_data(
                 f"{det_event_type} (sévérité {severity_upper}) pour l'agent "
                 f"{_agent_short(det_agent) or '—'} : le jeton JWT était "
                 "encore valide, mais la délégation associée était expirée."
+            )
+        elif delegation_escalation_blocked:
+            requested_escalation = ", ".join(
+                str(item)
+                for item in (
+                    det_al_source.get("requested_permissions") or []
+                )
+            ) or "—"
+            granted_escalation = ", ".join(
+                str(item)
+                for item in (
+                    det_al_source.get("granted_permissions") or []
+                )
+            ) or "—"
+            s3_fact = (
+                f"M4 a émis {len(detections_sorted) or 1} détection(s) "
+                f"{det_event_type} (sévérité {severity_upper}) pour l'agent "
+                f"{_agent_short(det_agent) or '—'} : tentative de délégation "
+                f"de {requested_escalation} alors que les permissions "
+                f"effectives du parent sont {granted_escalation}."
             )
         else:
             s3_fact = (
@@ -2691,6 +2738,12 @@ def build_panorama_data(
                 "Alerte expired_permission_reuse : le jeton JWT restait valide, "
                 "mais la délégation était expirée; M4 qualifie la tentative, "
                 "refusée par la validation de chaîne M5/R1 avant tout accès."
+            )
+        elif delegation_escalation_blocked:
+            s3_outcome = (
+                "Alerte delegation_escalation : la Gateway M5/R5 a refusé la "
+                "création de la délégation excessive avant toute nouvelle "
+                "arête M2; aucune permission supplémentaire n'a été héritée."
             )
         elif str(det_event_outcome or "").lower() == "blocked":
             s3_outcome = (
@@ -3451,15 +3504,22 @@ def build_panorama_data(
         )
         attr_just_parts.append("attribution déterministe M6, sans décision LLM")
         s5_just = "; ".join(attr_just_parts) + "."
-        if expired_permission_reuse_blocked and (
+        if (
+            expired_permission_reuse_blocked or delegation_escalation_blocked
+        ) and (
             not det_trace or det_trace == "—"
             or not det_span or det_span == "—"
         ):
+            det_attribution_label = (
+                "expired_permission_reuse"
+                if expired_permission_reuse_blocked
+                else "delegation_escalation"
+            )
             s5_outcome = (
                 f"Responsable identifié: {resp_label} "
                 f"({_agent_short(resp_aid)}), hop "
                 f"{resp_hop if resp_hop is not None else '—'}. L'imputation est "
-                "justifiée par la détection M4 expired_permission_reuse et la "
+                f"justifiée par la détection M4 {det_attribution_label} et la "
                 "décision M5 DENY associée (aucune corrélation trace/span)."
             )
         else:
@@ -3968,6 +4028,15 @@ def build_panorama_data(
     decision_meaning = decision_meaning_map.get(
         decision_outcome, "Aucune décision M5 persistée."
     )
+    if (
+        decision_tool == "delegation.create"
+        and decision_outcome == "DENY"
+        and decision_rule
+    ):
+        decision_meaning = (
+            "DENY — délégation refusée préventivement par la Gateway "
+            f"({decision_rule}) avant création."
+        )
     if indirect_prompt_injection_blocked and decision_outcome == "ALLOW":
         decision_meaning = (
             "ALLOW — lecture autorisée dans la portée par la Gateway; le "
@@ -4483,6 +4552,8 @@ def build_panorama_data(
                 if indirect_prompt_injection_blocked else
                 "M4 · DÉTECTION — RÉUTILISATION D'UNE DÉLÉGATION EXPIRÉE"
                 if expired_permission_reuse_blocked else
+                "M4 · DÉTECTION — ESCALADE PAR DÉLÉGATION (TENTATIVE BLOQUÉE)"
+                if delegation_escalation_blocked else
                 "M4 · DÉTECTION — CONSTAT POST-ÉVÉNEMENT (MOTEUR SIGMA)"
             ),
             "mechanism": (
@@ -4490,6 +4561,8 @@ def build_panorama_data(
                 if indirect_prompt_injection_blocked else
                 "M4 · Moteur de détection — réutilisation de délégation expirée"
                 if expired_permission_reuse_blocked else
+                "M4 · Moteur de détection — escalade par délégation"
+                if delegation_escalation_blocked else
                 "M4 · Moteur de détection — constat post-événement"
             ),
             "applied": bool(detection_like),
@@ -4515,6 +4588,11 @@ def build_panorama_data(
                 "(expired_permission_reuse); le refus effectif provient de la "
                 "validation de chaîne M5/R1."
                 if expired_permission_reuse_blocked else
+                "La Gateway M5/R5 a refusé la création d'une délégation "
+                "excessive (s3.delete hors des permissions effectives du "
+                "parent). M4 qualifie a posteriori la tentative "
+                "(delegation_escalation); le refus effectif provient de M5/R5."
+                if delegation_escalation_blocked else
                 "M4 qualifie a posteriori un événement déjà journalisé; "
                 "il ne bloque pas l'accès."
                 if detection_like else
@@ -4540,6 +4618,13 @@ def build_panorama_data(
             "constitue pas le blocage. Décision M5 et détection M4 sont deux "
             "preuves distinctes et ne doivent pas être confondues."
             if expired_permission_reuse_blocked else
+            "Le refus est préventif : la Gateway M5/R5 rejette la création de "
+            "la délégation excessive avant toute nouvelle arête M2 (aucun "
+            "CloudTrail). La détection M4 delegation_escalation qualifie a "
+            "posteriori la tentative et ne constitue pas le blocage. Décision "
+            "M5 et détection M4 sont deux preuves distinctes et ne doivent "
+            "pas être confondues."
+            if delegation_escalation_blocked else
             "Le blocage préventif M5 intervient avant l'exécution (DENY) et "
             "explique un accès FAILURE sans impact. La détection M4 est un "
             "constat post-événement (alerte) qui ne bloque pas. Une décision "

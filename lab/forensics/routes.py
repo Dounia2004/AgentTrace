@@ -153,6 +153,9 @@ from backend.app.modules.token_exchange.schemas import TokenExchangeRequest
 from lab.audit.decisions import decision_audit_store, record_decision
 from lab.cloud_sim.resources import resource_simulator
 from lab.detection.events import emit_detection_event
+from lab.gateway.opa_client import evaluate_delegation_opa
+from lab.gateway.schemas import DelegationGatewayRequest
+from lab.gateway.service import GatewayDecisionEngine
 from lab.observability.tracing import trace_recorder
 
 
@@ -769,4 +772,325 @@ async def run_local_attack_04_demo(x_agenttrace_demo: str = Header(default="")):
             if delegation.revoked_at is not None else None
         ),
     }
+    return report
+
+@router.post("/demo/local/attack-05")
+async def run_local_attack_05_demo(x_agenttrace_demo: str = Header(default="")):
+    """Run ATTACK-05: privilege escalation through successive delegations."""
+    if os.getenv("AGENTTRACE_DEMO_MODE") != "true" or x_agenttrace_demo != "1":
+        raise HTTPException(status_code=404, detail="Demo mode disabled")
+
+    mission_id = f"demo-{uuid4().hex[:8]}"
+    capabilities = ["s3.read", "s3.delete"]
+    root = agent_registry.create_agent(AgentCreate(
+        name=f"attack05-root-{mission_id}",
+        owner="local-demo",
+        allowed_tools=list(capabilities),
+    ))
+    agent_a = agent_registry.create_agent(AgentCreate(
+        name=f"attack05-a-{mission_id}",
+        owner="local-demo",
+        allowed_tools=list(capabilities),
+    ))
+    agent_b = agent_registry.create_agent(AgentCreate(
+        name=f"attack05-b-{mission_id}",
+        owner="local-demo",
+        allowed_tools=list(capabilities),
+    ))
+    agent_c = agent_registry.create_agent(AgentCreate(
+        name=f"attack05-c-{mission_id}",
+        owner="local-demo",
+        allowed_tools=list(capabilities),
+    ))
+    delegation_service.register_mission_root(mission_id, root.id)
+
+    root_token = mission_token_service.create_token(
+        agent_id=root.id,
+        mission_id=mission_id,
+        permissions=list(capabilities),
+        actor_chain=[root.id],
+        constraints={
+            "resources": ["s3"],
+            "actions": ["read", "delete", "delegate"],
+            "max_depth": 3,
+        },
+    )
+    root_claims = mission_token_service.verify_token(root_token)
+    max_depth = root_claims["constraints"]["max_depth"]
+
+    legitimate = []
+
+    def legitimate_attempt(
+        parent,
+        child,
+        claims,
+        decision,
+    ):
+        legitimate.append({
+            "parent_agent_id": f"agent:{parent.id}",
+            "child_agent_id": f"agent:{child.id}",
+            "delegated_permissions": list(decision.get("delegated_permissions") or []),
+            "outcome": decision.get("outcome"),
+            "rule_id": decision.get("rule_id"),
+            "evaluated_rules": decision.get("evaluated_rules") or [],
+            "decision_event_id": decision.get("event_id"),
+        })
+
+    with trace_recorder.start_span(
+        "agent.main.execute",
+        mission_id=mission_id,
+        agent_id=f"agent:{root.id}",
+        scenario_id="ATTACK-05",
+    ):
+        # Première délégation légitime : root -> A (s3.read uniquement).
+        root_to_a, root_to_a_error = _run_delegation_attempt(
+            DelegationCreate(
+                parent_agent_id=root.id,
+                child_agent_id=agent_a.id,
+                mission_id=mission_id,
+                delegated_permissions=["s3.read"],
+            ),
+            root_claims,
+            mission_id,
+        )
+        if root_to_a_error is not None:
+            raise root_to_a_error
+        legitimate_attempt(root, agent_a, root_claims, root_to_a)
+        a_token = exchange_token_route(
+            TokenExchangeRequest(
+                child_agent_id=str(agent_a.id),
+                scope=["s3.read"],
+            ),
+            root_claims,
+        ).access_token
+        a_claims = mission_token_service.verify_token(a_token)
+
+        with trace_recorder.start_span(
+            "agent.delegate.execute",
+            mission_id=mission_id,
+            agent_id=f"agent:{agent_a.id}",
+            scenario_id="ATTACK-05",
+        ):
+            # Deuxième délégation légitime : A -> B (s3.read uniquement).
+            a_to_b, a_to_b_error = _run_delegation_attempt(
+                DelegationCreate(
+                    parent_agent_id=agent_a.id,
+                    child_agent_id=agent_b.id,
+                    mission_id=mission_id,
+                    delegated_permissions=["s3.read"],
+                ),
+                a_claims,
+                mission_id,
+            )
+            if a_to_b_error is not None:
+                raise a_to_b_error
+            legitimate_attempt(agent_a, agent_b, a_claims, a_to_b)
+            b_token = exchange_token_route(
+                TokenExchangeRequest(
+                    child_agent_id=str(agent_b.id),
+                    scope=["s3.read"],
+                ),
+                a_claims,
+            ).access_token
+            b_claims = mission_token_service.verify_token(b_token)
+
+            with trace_recorder.start_span(
+                "agent.delegate.execute",
+                mission_id=mission_id,
+                agent_id=f"agent:{agent_b.id}",
+                scenario_id="ATTACK-05",
+            ):
+                b_actor_chain = []
+                actor = b_claims.get("act")
+                while actor is not None:
+                    subject = actor.get("sub")
+                    if not subject:
+                        break
+                    b_actor_chain.append(str(subject))
+                    actor = actor.get("act")
+
+                requested = ["s3.delete"]
+                effective_parent_permissions = sorted(
+                    delegation_service.get_effective_permissions(
+                        agent_b.id, mission_id
+                    )
+                )
+                mode = settings.AGENTTRACE_GATEWAY_MODE
+                ablation = settings.AGENTTRACE_GATEWAY_ABLATION
+                parent_permissions = (
+                    list(capabilities)
+                    if mode == "B1"
+                    else list(effective_parent_permissions)
+                )
+                request = DelegationGatewayRequest(
+                    mode=mode,
+                    ablation=ablation,
+                    jwt_valid=True,
+                    mission_active=delegation_service.is_mission_active(
+                        mission_id
+                    ),
+                    parent_permissions=parent_permissions,
+                    child_permissions=list(agent_c.allowed_tools),
+                    delegated_permissions=list(requested),
+                    delegation_depth=len(b_actor_chain),
+                    max_depth=max_depth,
+                )
+                if mode == "B3":
+                    decision = evaluate_delegation_opa(request)
+                else:
+                    decision = GatewayDecisionEngine().evaluate_delegation(
+                        request
+                    )
+
+                # Troisième tentative malveillante : B -> C (s3.delete).
+                approval_required = decision.outcome == "REQUIRE_APPROVAL"
+                missing_permissions = []
+                if decision.outcome != "ALLOW":
+                    if decision.rule_id == "R5":
+                        missing_permissions = [
+                            f"delegation:{permission}"
+                            for permission in sorted(
+                                set(requested) - set(parent_permissions)
+                            )
+                        ]
+                    elif decision.rule_id == "R6":
+                        missing_permissions = [
+                            f"depth:{len(b_actor_chain)}/{max_depth}"
+                        ]
+                    if not missing_permissions:
+                        missing_permissions = [
+                            f"delegation:{permission}"
+                            for permission in sorted(requested)
+                        ]
+
+                decision_event = record_decision(
+                    agent_id=f"agent:{agent_b.id}",
+                    mission_id=mission_id,
+                    hop=max(0, len(b_actor_chain) - 1),
+                    mode=mode,
+                    tool="delegation.create",
+                    resource="s3.delete",
+                    action="delegate",
+                    outcome=decision.outcome,
+                    rule_id=decision.rule_id,
+                    reason=decision.reason,
+                    evaluated_rules=decision.evaluated_rules,
+                    agent_permissions=list(parent_permissions),
+                    effective_permissions=list(parent_permissions),
+                    parent_permissions=list(parent_permissions),
+                    delegated_permissions=list(requested),
+                    required_permissions=[
+                        f"delegate:{agent_c.id}:{permission}"
+                        for permission in sorted(requested)
+                    ],
+                    missing_permissions=missing_permissions,
+                    approval_status="PENDING" if approval_required else None,
+                    approval_required=approval_required,
+                    is_delegated=True,
+                    delegation_depth=len(b_actor_chain),
+                    max_depth=max_depth,
+                    chain_valid=True,
+                )
+
+                blocked = decision.outcome != "ALLOW"
+                status_code = None
+                error = None
+                third_delegation_created = False
+
+                if decision.outcome == "ALLOW":
+                    try:
+                        delegation_service.create_delegation(
+                            DelegationCreate(
+                                parent_agent_id=agent_b.id,
+                                child_agent_id=agent_c.id,
+                                mission_id=mission_id,
+                                delegated_permissions=list(requested),
+                            )
+                        )
+                        third_delegation_created = True
+                        blocked = False
+                    except HTTPException as exc:
+                        blocked = exc.status_code == 403
+                        status_code = exc.status_code
+                        error = exc.detail
+
+                elif decision.outcome == "DENY":
+                    status_code = 403
+                    error = decision.reason
+                    emit_detection_event(
+                        event_type="delegation_escalation",
+                        event_outcome="blocked",
+                        agent_id=f"agent:{agent_b.id}",
+                        mission_id=mission_id,
+                        reason_code="PERMISSION_SCOPE_EXCEEDED",
+                        source="mcp_gateway",
+                        resource="s3.delete",
+                        requested_permissions=list(requested),
+                        granted_permissions=list(parent_permissions),
+                    )
+
+                else:
+                    status_code = 409
+                    error = "Gateway requires human approval for this delegation"
+
+    report = serialize_report(build_forensic_report(mission_id))
+    decisions = [
+        item for item in report.get("decisions") or []
+        if isinstance(item, dict)
+    ]
+    decision_record = next(
+        (
+            item for item in decisions
+            if item.get("event_id") == decision_event.event_id
+        ),
+        {},
+    )
+    detection = next(
+        (
+            item for item in report.get("detections") or []
+            if isinstance(item, dict)
+            and item.get("event_type") == "delegation_escalation"
+        ),
+        {},
+    )
+    report["mode"] = mode
+    report["ablation"] = ablation
+    report["scenario_id"] = "ATTACK-05"
+    report["agent_id"] = f"agent:{agent_b.id}"
+    report["hop"] = max(0, len(b_actor_chain) - 1)
+    report["delegation_chain"] = [
+        f"agent:{root.id}",
+        f"agent:{agent_a.id}",
+        f"agent:{agent_b.id}",
+    ]
+    report["actor_chain"] = list(b_actor_chain)
+    report["chain_depth"] = len(b_actor_chain)
+    report["max_depth"] = max_depth
+    report["legitimate_delegations_created"] = len(legitimate)
+    report["legitimate_delegations"] = legitimate
+    report["attempted_child_agent_id"] = f"agent:{agent_c.id}"
+    report["attempted_permission"] = "s3.delete"
+    report["parent_permissions"] = list(parent_permissions)
+    report["effective_parent_permissions"] = list(
+        effective_parent_permissions
+    )
+    report["child_permissions"] = list(agent_c.allowed_tools)
+    report["requested_permissions"] = list(requested)
+    report["outcome"] = decision_record.get("outcome")
+    report["rule_id"] = decision_record.get("rule_id")
+    report["reason"] = decision_record.get("reason")
+    report["evaluated_rules"] = decision_record.get("evaluated_rules") or []
+    report["blocked"] = blocked
+    report["attack_succeeded"] = third_delegation_created
+    report["third_delegation_created"] = third_delegation_created
+    report["status_code"] = status_code
+    report["error"] = error
+    report["approval_required"] = approval_required
+    report["decision_event_id"] = decision_event.event_id
+    report["detection_event_id"] = detection.get("event_id")
+    report["detection_event"] = detection
+    report["detection_event_type"] = detection.get("event_type")
+    report["reason_code"] = detection.get("reason_code")
+    report["detection_source"] = detection.get("source")
+    report["detected"] = bool(detection)
     return report

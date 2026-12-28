@@ -68,8 +68,8 @@ Pandas/Plotly, Pytest.
    | `postgres` | internal only | Data volume `pgdata` (decision_log, detection_events, cloudtrail_events, otel_spans) |
 
 The API container runs with `AGENTTRACE_DEMO_MODE=true` to expose the local
-demonstration endpoints (ATTACK-01, ATTACK-02, ATTACK-03, ATTACK-04 and the
-M2 delegation chain).
+demonstration endpoints (ATTACK-01, ATTACK-02, ATTACK-03, ATTACK-04,
+ATTACK-05 and the M2 delegation chain).
 
 ## Run locally (without Docker)
 
@@ -169,6 +169,32 @@ graph. The response includes `token_jwt_valid`, `delegation_expired`,
 `delegation_revoked`, `blocked`, `attack_succeeded`, `status_code`, `error`,
 `outcome`, `rule_id`, `decision_event_id` and `detection_event_id`.
 
+Run the local ATTACK-05 scenario (privilege escalation through successive
+delegations):
+
+    curl -s -X POST http://127.0.0.1:8000/forensics/demo/local/attack-05 \
+         -H "X-AgentTrace-Demo: 1"
+
+The endpoint creates four agents (`s3.read`, `s3.delete`): a legitimate
+attenuated chain `root -> A -> B` is created through two real delegations and
+two token exchanges (each delegation only holds `s3.read`), so B's actor chain
+has depth 3. B then attempts a third delegation `B -> C` requesting
+`s3.delete`. In mode B3 the delegation gateway evaluates the request (rules
+`R1`, `R5`) and rejects it with `DENY` (rule `R5`, HTTP 403, reason
+`Delegated permissions exceed parent effective permissions or child
+capabilities.`) before any third delegation edge exists. A
+`delegation_escalation` detection (`blocked`, source `mcp_gateway`, reason
+`PERMISSION_SCOPE_EXCEEDED`, resource `s3.delete`, requested `s3.delete`,
+granted `s3.read`) is emitted and surfaced as a `critical` alert. No
+CloudTrail event is persisted and the observed legitimate chain `root -> A ->
+B` is verified against the active M2 graph. The response includes
+`delegation_chain`, `actor_chain`, `chain_depth`, `legitimate_delegations`,
+`legitimate_delegations_created`, `attempted_child_agent_id`,
+`attempted_permission`, `parent_permissions`, `requested_permissions`,
+`outcome`, `rule_id`, `evaluated_rules`, `blocked`, `attack_succeeded`,
+`third_delegation_created`, `status_code`, `error`, `decision_event_id` and
+`detection_event_id`.
+
 ### Simulate ATTACK-01 from the terminal (defense demo)
 
 With the stack running (`docker compose up -d`, `AGENTTRACE_DEMO_MODE=true`),
@@ -236,6 +262,26 @@ rule `R1`, HTTP 403, `Invalid or revoked delegation chain`), detection
 counts, unverified M2 chain status and the outcome (`ATTAQUE BLOQUÉE` in B3).
 The dashboard shows the mission as `BLOQUÉ · R1` (risk `ÉLEVÉ`) with the
 preventive M5/R1 refusal distinguished from the M4 post-event detection, and
+the evaluation score is `1`. Each run persists a new `demo-*` mission.
+`AGENTTRACE_API_URL` and `AGENTTRACE_DASHBOARD_URL` override the default
+local URLs.
+
+### Simulate ATTACK-05 from the terminal (defense demo)
+
+With the same prerequisites, run:
+
+    .venv/bin/python scripts/attack_05_demo.py
+
+The script calls `POST /forensics/demo/local/attack-05` with
+`X-AgentTrace-Demo: 1` and prints the persisted summary: mission id,
+legitimate chain `root -> A -> B` (2 attenuated delegations, `s3.read`),
+attempted escalation `B -> C` (`s3.delete` requested while the effective
+parent permissions are `s3.read`), gateway decision (`DENY`, rule `R5`, HTTP
+403), detection (`delegation_escalation`, `blocked`, `mcp_gateway`,
+`PERMISSION_SCOPE_EXCEEDED`), absence of CloudTrail, persisted evidence
+counts, verified M2 chain status and the outcome (`ATTAQUE BLOQUÉE` in B3).
+The dashboard shows the mission as `BLOQUÉ · R5` (risk `CRITIQUE`) with the
+preventive M5/R5 refusal distinguished from the M4 post-event detection, and
 the evaluation score is `1`. Each run persists a new `demo-*` mission.
 `AGENTTRACE_API_URL` and `AGENTTRACE_DASHBOARD_URL` override the default
 local URLs.
@@ -477,6 +523,6 @@ proposal becomes `REQUIRES_HUMAN_APPROVAL`.
                   scenarios, evaluation benchmarks, tests
     dashboard/    Streamlit SOC console (M6)
     scripts/      attack_01_demo.py, attack_02_demo.py, attack_03_demo.py,
-                  attack_04_demo.py: terminal demo scripts
+                  attack_04_demo.py, attack_05_demo.py: terminal demo scripts
     artifacts/    EF-13 and EF-14 benchmark reports
     policies/     (reserved)
