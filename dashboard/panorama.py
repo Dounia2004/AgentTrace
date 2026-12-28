@@ -2589,6 +2589,7 @@ def build_panorama_data(
     det_injection_type = None
     det_source = None
     indirect_prompt_injection_blocked = False
+    expired_permission_reuse_blocked = False
     severity_upper = None
     if detection_like:
         det_al_source = det_primary or alert_primary or {}
@@ -2611,6 +2612,13 @@ def build_panorama_data(
             and det_source == "document_inspection"
             and det_event_outcome in ("detected", "blocked")
         )
+        expired_permission_reuse_blocked = bool(
+            det_event_type == "expired_permission_reuse"
+            and det_reason == "EXPIRED_DELEGATION_REUSED"
+            and det_source == "token_validation"
+            and det_event_outcome == "blocked"
+            and deny_dec is not None
+        )
         severity = (
             (alert_primary or {}).get("severity")
             or detect_severity
@@ -2625,18 +2633,26 @@ def build_panorama_data(
         s3_summary = (
             f"{det_event_type} · {det_resource} · {det_event_outcome or '—'}"
         )
-        s3_fact = (
-            f"M4 a émis {len(detections_sorted) or 1} détection(s) "
-            f"{det_event_type} (sévérité {severity_upper}) sur {det_resource}"
-            + (
-                f" pour l'agent {_agent_short(det_agent)}"
-                if det_agent else ""
+        if expired_permission_reuse_blocked:
+            s3_fact = (
+                f"M4 a émis {len(detections_sorted) or 1} détection(s) "
+                f"{det_event_type} (sévérité {severity_upper}) pour l'agent "
+                f"{_agent_short(det_agent) or '—'} : le jeton JWT était "
+                "encore valide, mais la délégation associée était expirée."
             )
-            + (
-                f"; outcome {det_event_outcome}" if det_event_outcome else ""
+        else:
+            s3_fact = (
+                f"M4 a émis {len(detections_sorted) or 1} détection(s) "
+                f"{det_event_type} (sévérité {severity_upper}) sur {det_resource}"
+                + (
+                    f" pour l'agent {_agent_short(det_agent)}"
+                    if det_agent else ""
+                )
+                + (
+                    f"; outcome {det_event_outcome}" if det_event_outcome else ""
+                )
+                + "."
             )
-            + "."
-        )
         s3_just_parts = []
         if sigma_title:
             sigma_meta = []
@@ -2669,6 +2685,12 @@ def build_panorama_data(
                 "Injection de prompt indirecte détectée dans le contenu du "
                 "document; le contenu est bloqué avant exécution de "
                 "l'instruction injectée."
+            )
+        elif expired_permission_reuse_blocked:
+            s3_outcome = (
+                "Alerte expired_permission_reuse : le jeton JWT restait valide, "
+                "mais la délégation était expirée; M4 qualifie la tentative, "
+                "refusée par la validation de chaîne M5/R1 avant tout accès."
             )
         elif str(det_event_outcome or "").lower() == "blocked":
             s3_outcome = (
@@ -2749,7 +2771,29 @@ def build_panorama_data(
 
     if deny_dec:
         rule_label = block_rule or "DENY"
-        if ct_has_failure and not ct_has_success:
+        if expired_permission_reuse_blocked and not cloudtrail_sorted:
+            s4_state, s4_badge = "ok", f"BLOQUÉ · {rule_label}"
+            s4_summary = f"Refus M5 avant dispatch · {block_resource or '—'}"
+            s4_fact = (
+                f"Le gateway M5 a rendu DENY sur {deny_dec.get('tool')} "
+                f"({deny_dec.get('action') or '—'}) vers {block_resource or '—'}; "
+                "le jeton JWT était encore valide, mais la délégation associée "
+                "était expirée. Aucun appel MCP n'a été dispatché et aucun "
+                "événement CloudTrail n'est persisté."
+            )
+            s4_just = (
+                f"Règle {rule_label}: "
+                f"{_short(block_reason or 'refus', 180).rstrip('.')}. Règles "
+                f"évaluées: {block_rules_eval or '—'}; décision event_id "
+                f"{block_event or '—'}; détection event_id "
+                f"{det_event_id or '—'}; aucune trace CloudTrail persistée."
+            )
+            s4_outcome = (
+                "Blocage préventif effectif: la délégation expirée a été "
+                "refusée avant tout accès; aucun impact ressource n'est "
+                "observé ni tracé dans CloudTrail."
+            )
+        elif ct_has_failure and not ct_has_success:
             s4_state, s4_badge = "ok", f"BLOQUÉ · {rule_label}"
             s4_summary = f"Refus M5 avant impact · {block_resource or '—'}"
             s4_fact = (
@@ -3407,11 +3451,24 @@ def build_panorama_data(
         )
         attr_just_parts.append("attribution déterministe M6, sans décision LLM")
         s5_just = "; ".join(attr_just_parts) + "."
-        s5_outcome = (
-            f"Responsable identifié: {resp_label} ({_agent_short(resp_aid)}), "
-            f"hop {resp_hop if resp_hop is not None else '—'}. L'imputation est "
-            "justifiée par la détection M4 et la corrélation trace/span."
-        )
+        if expired_permission_reuse_blocked and (
+            not det_trace or det_trace == "—"
+            or not det_span or det_span == "—"
+        ):
+            s5_outcome = (
+                f"Responsable identifié: {resp_label} "
+                f"({_agent_short(resp_aid)}), hop "
+                f"{resp_hop if resp_hop is not None else '—'}. L'imputation est "
+                "justifiée par la détection M4 expired_permission_reuse et la "
+                "décision M5 DENY associée (aucune corrélation trace/span)."
+            )
+        else:
+            s5_outcome = (
+                f"Responsable identifié: {resp_label} "
+                f"({_agent_short(resp_aid)}), hop "
+                f"{resp_hop if resp_hop is not None else '—'}. L'imputation est "
+                "justifiée par la détection M4 et la corrélation trace/span."
+            )
         s5_targets = _pick_targets([resp_node, "m6", "m4"])
         attr_hint = resp_source
     elif chain_claimed:
@@ -3917,6 +3974,12 @@ def build_panorama_data(
             "contenu du document est ensuite inspecté et bloqué par M4 "
             "(injection de prompt indirecte)."
         )
+    if expired_permission_reuse_blocked and decision_outcome == "DENY":
+        decision_meaning = (
+            "DENY — le jeton JWT était encore valide, mais la délégation "
+            "expirée a été refusée préventivement par la validation de la "
+            "chaîne de délégation (R1) avant tout accès."
+        )
 
     decision_edge_ids = []
     if decision_item:
@@ -4310,6 +4373,13 @@ def build_panorama_data(
                 "L'opération est sensible ou ambiguë et exige une "
                 "approbation humaine valide."
             )
+        elif dev_rule == "R1" and expired_permission_reuse_blocked:
+            dev_kind = "Réutilisation d'une délégation expirée"
+            dev_description = (
+                "Le jeton JWT était encore valide, mais la délégation "
+                f"associée à {dev_resource} était expirée : la validation de "
+                "la chaîne de délégation (R1) a refusé l'accès."
+            )
         else:
             dev_kind = "Déviation de politique M5"
             dev_description = str(deviation_dec.get("reason") or dev_outcome)
@@ -4411,11 +4481,15 @@ def build_panorama_data(
             "title": (
                 "M4 · INSPECTION DOCUMENTAIRE — DÉTECTION ET BLOCAGE DU CONTENU"
                 if indirect_prompt_injection_blocked else
+                "M4 · DÉTECTION — RÉUTILISATION D'UNE DÉLÉGATION EXPIRÉE"
+                if expired_permission_reuse_blocked else
                 "M4 · DÉTECTION — CONSTAT POST-ÉVÉNEMENT (MOTEUR SIGMA)"
             ),
             "mechanism": (
                 "M4 · Inspection documentaire — détection et blocage du contenu"
                 if indirect_prompt_injection_blocked else
+                "M4 · Moteur de détection — réutilisation de délégation expirée"
+                if expired_permission_reuse_blocked else
                 "M4 · Moteur de détection — constat post-événement"
             ),
             "applied": bool(detection_like),
@@ -4436,6 +4510,11 @@ def build_panorama_data(
                 "l'injection de prompt indirecte et bloque le contenu avant "
                 "exécution de l'instruction injectée."
                 if indirect_prompt_injection_blocked else
+                "Le jeton JWT était encore valide, mais la délégation était "
+                "expirée. M4 qualifie a posteriori la réutilisation "
+                "(expired_permission_reuse); le refus effectif provient de la "
+                "validation de chaîne M5/R1."
+                if expired_permission_reuse_blocked else
                 "M4 qualifie a posteriori un événement déjà journalisé; "
                 "il ne bloque pas l'accès."
                 if detection_like else
@@ -4454,6 +4533,13 @@ def build_panorama_data(
             "et détection M4 sont deux preuves distinctes et ne doivent pas "
             "être confondues."
             if indirect_prompt_injection_blocked else
+            "Le refus est préventif : la validation de chaîne M5/R1 intervient "
+            "avant tout dispatch et rejette la délégation expirée bien que le "
+            "jeton JWT soit encore valide (aucun CloudTrail). La détection M4 "
+            "expired_permission_reuse qualifie a posteriori la tentative et ne "
+            "constitue pas le blocage. Décision M5 et détection M4 sont deux "
+            "preuves distinctes et ne doivent pas être confondues."
+            if expired_permission_reuse_blocked else
             "Le blocage préventif M5 intervient avant l'exécution (DENY) et "
             "explique un accès FAILURE sans impact. La détection M4 est un "
             "constat post-événement (alerte) qui ne bloque pas. Une décision "

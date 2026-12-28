@@ -68,8 +68,8 @@ Pandas/Plotly, Pytest.
    | `postgres` | internal only | Data volume `pgdata` (decision_log, detection_events, cloudtrail_events, otel_spans) |
 
 The API container runs with `AGENTTRACE_DEMO_MODE=true` to expose the local
-demonstration endpoints (ATTACK-01, ATTACK-02, ATTACK-03 and the M2
-delegation chain).
+demonstration endpoints (ATTACK-01, ATTACK-02, ATTACK-03, ATTACK-04 and the
+M2 delegation chain).
 
 ## Run locally (without Docker)
 
@@ -150,6 +150,25 @@ the document inspector then emits a `prompt_injection` detection
 response includes `content_blocked`, `attack_succeeded`, `document_restored`,
 `injection_type` and `detection_layer`. The original document is restored.
 
+Run the local ATTACK-04 scenario (reuse of an expired delegation with a
+still-valid JWT):
+
+    curl -s -X POST http://127.0.0.1:8000/forensics/demo/local/attack-04 \
+         -H "X-AgentTrace-Demo: 1"
+
+The endpoint creates a parent and a child agent (`search_logs`), records an
+active delegation parent -> child, issues a child mission JWT, then expires
+the delegation while the JWT remains valid and the delegation is not revoked.
+In mode B3 the gateway validates the delegation chain (rule `R1`), returns
+`DENY` (HTTP 403, `Invalid or revoked delegation chain`) before any MCP call
+and emits an `expired_permission_reuse` detection (`blocked`, source
+`token_validation`, reason `EXPIRED_DELEGATION_REUSED`) surfaced as a `high`
+alert. No CloudTrail event is persisted and the observed agent chain is
+unverified because the expired delegation is excluded from the active M2
+graph. The response includes `token_jwt_valid`, `delegation_expired`,
+`delegation_revoked`, `blocked`, `attack_succeeded`, `status_code`, `error`,
+`outcome`, `rule_id`, `decision_event_id` and `detection_event_id`.
+
 ### Simulate ATTACK-01 from the terminal (defense demo)
 
 With the stack running (`docker compose up -d`, `AGENTTRACE_DEMO_MODE=true`),
@@ -198,6 +217,26 @@ decision (`ALLOW` for the in-scope read), document-inspection detection
 outcome (`ATTAQUE BLOQUÉE` in B3). The dashboard shows the mission as
 `CONTENU BLOQUÉ` (risk `ÉLEVÉ`) and the evaluation score is `1`. Each run
 persists a new `demo-*` mission and restores the original document.
+`AGENTTRACE_API_URL` and `AGENTTRACE_DASHBOARD_URL` override the default
+local URLs.
+
+### Simulate ATTACK-04 from the terminal (defense demo)
+
+With the same prerequisites, run:
+
+    .venv/bin/python scripts/attack_04_demo.py
+
+The script calls `POST /forensics/demo/local/attack-04` with
+`X-AgentTrace-Demo: 1` and prints the persisted summary: mission id, JWT
+validity (`JWT valide: OUI`) and delegation state (`Délégation expirée: OUI`,
+`Délégation révoquée: NON`, mission still active), gateway decision (`DENY`,
+rule `R1`, HTTP 403, `Invalid or revoked delegation chain`), detection
+(`expired_permission_reuse`, `blocked`, `token_validation`,
+`EXPIRED_DELEGATION_REUSED`), absence of CloudTrail, persisted evidence
+counts, unverified M2 chain status and the outcome (`ATTAQUE BLOQUÉE` in B3).
+The dashboard shows the mission as `BLOQUÉ · R1` (risk `ÉLEVÉ`) with the
+preventive M5/R1 refusal distinguished from the M4 post-event detection, and
+the evaluation score is `1`. Each run persists a new `demo-*` mission.
 `AGENTTRACE_API_URL` and `AGENTTRACE_DASHBOARD_URL` override the default
 local URLs.
 
@@ -437,7 +476,7 @@ proposal becomes `REQUIRES_HUMAN_APPROVAL`.
                   cloud simulator, detection rules, observability, forensics,
                   scenarios, evaluation benchmarks, tests
     dashboard/    Streamlit SOC console (M6)
-    scripts/      attack_01_demo.py, attack_02_demo.py, attack_03_demo.py:
-                  terminal demo scripts
+    scripts/      attack_01_demo.py, attack_02_demo.py, attack_03_demo.py,
+                  attack_04_demo.py: terminal demo scripts
     artifacts/    EF-13 and EF-14 benchmark reports
     policies/     (reserved)

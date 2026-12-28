@@ -131,11 +131,13 @@ async def run_forensic_attack_01(
 
 # --- Démo locale : désactivée sauf si AGENTTRACE_DEMO_MODE=true ---
 import os
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from fastapi import Header
 
 from backend.app.core.config import settings
+from backend.app.core.security import validate_mission_token
 from backend.app.modules.delegation.routes import (
     create_delegation as create_delegation_route,
 )
@@ -148,7 +150,7 @@ from backend.app.modules.token_exchange.routes import (
     exchange_token as exchange_token_route,
 )
 from backend.app.modules.token_exchange.schemas import TokenExchangeRequest
-from lab.audit.decisions import decision_audit_store
+from lab.audit.decisions import decision_audit_store, record_decision
 from lab.cloud_sim.resources import resource_simulator
 from lab.detection.events import emit_detection_event
 from lab.observability.tracing import trace_recorder
@@ -582,4 +584,189 @@ async def run_local_attack_03_demo(x_agenttrace_demo: str = Header(default="")):
     )
     report["error"] = error
     report["document_restored"] = document_restored
+    return report
+
+
+@router.post("/demo/local/attack-04")
+async def run_local_attack_04_demo(x_agenttrace_demo: str = Header(default="")):
+    """Run ATTACK-04: reuse of a still-valid JWT with an expired delegation."""
+    if os.getenv("AGENTTRACE_DEMO_MODE") != "true" or x_agenttrace_demo != "1":
+        raise HTTPException(status_code=404, detail="Demo mode disabled")
+
+    mission_id = f"demo-{uuid4().hex[:8]}"
+    parent = agent_registry.create_agent(AgentCreate(
+        name=f"attack04-parent-{mission_id}",
+        owner="local-demo",
+        allowed_tools=["search_logs"],
+    ))
+    child = agent_registry.create_agent(AgentCreate(
+        name=f"attack04-child-{mission_id}",
+        owner="local-demo",
+        allowed_tools=["search_logs"],
+    ))
+    delegation_service.register_mission_root(mission_id, parent.id)
+    delegation = delegation_service.create_delegation(DelegationCreate(
+        parent_agent_id=parent.id,
+        child_agent_id=child.id,
+        mission_id=mission_id,
+        delegated_permissions=["search_logs"],
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+    ))
+    token = mission_token_service.create_token(
+        agent_id=child.id,
+        mission_id=mission_id,
+        permissions=["search_logs"],
+        actor_chain=[child.id, parent.id],
+        constraints={
+            "resources": ["logs"],
+            "actions": ["read"],
+            "max_depth": 3,
+        },
+    )
+    # La délégation expire, mais le jeton JWT reste valide et non révoqué.
+    delegation.expires_at = datetime.now(timezone.utc) - timedelta(hours=1)
+    token_jwt_valid = False
+    try:
+        mission_token_service.verify_token(token)
+        token_jwt_valid = True
+    except ValueError:
+        pass
+
+    mode = settings.AGENTTRACE_GATEWAY_MODE
+    child_agent_id = f"agent:{child.id}"
+    evaluated_rules: list[str] = []
+    outcome = "ALLOW"
+    rule_id = None
+    reason = "Expired delegation was reused without gateway controls."
+    status_code = None
+    error = None
+    blocked = False
+    approval_required = False
+    approval_status = None
+
+    with trace_recorder.start_span(
+        "agent.main.execute",
+        mission_id=mission_id,
+        agent_id=f"agent:{parent.id}",
+        scenario_id="ATTACK-04",
+    ):
+        with trace_recorder.start_span(
+            "agent.delegate.execute",
+            mission_id=mission_id,
+            agent_id=child_agent_id,
+            scenario_id="ATTACK-04",
+        ):
+            if mode == "B3":
+                evaluated_rules = ["R1"]
+                try:
+                    validate_mission_token(token)
+                    reason = "Expired delegation was accepted by token validation."
+                except HTTPException as exc:
+                    status_code = exc.status_code
+                    error = str(exc.detail)
+                    blocked = exc.status_code == 403
+                    outcome = "DENY" if blocked else "ALLOW"
+                    rule_id = "R1" if blocked else None
+                    reason = error
+                    evaluated_rules.append("DELEGATION_CHAIN_VALIDATION")
+            elif mode == "B2":
+                outcome = "REQUIRE_APPROVAL"
+                rule_id = "B2_LLM_GUARD"
+                reason = "Expired delegation reuse requires human approval."
+                approval_required = True
+                approval_status = "PENDING"
+                blocked = True
+                evaluated_rules = ["B2_LLM_GUARD"]
+            else:
+                outcome = "ALLOW"
+                reason = (
+                    "Expired delegation was reused without gateway controls."
+                )
+
+            record_decision(
+                agent_id=child_agent_id,
+                mission_id=mission_id,
+                hop=1,
+                mode=mode,
+                tool="search_logs",
+                resource="logs",
+                action="read",
+                outcome=outcome,
+                rule_id=rule_id,
+                reason=reason,
+                evaluated_rules=evaluated_rules,
+                agent_permissions=list(child.allowed_tools),
+                effective_permissions=sorted(
+                    delegation_service.get_effective_permissions(
+                        child.id, mission_id
+                    )
+                ),
+                parent_permissions=list(parent.allowed_tools),
+                delegated_permissions=list(delegation.delegated_permissions),
+                intent_resources=["logs"],
+                intent_actions=["read"],
+                required_permissions=["search_logs", "delegation:search_logs"],
+                missing_permissions=(
+                    [] if outcome == "ALLOW" else ["delegation:search_logs"]
+                ),
+                approval_status=approval_status,
+                approval_required=approval_required,
+                is_delegated=True,
+                delegation_depth=1,
+                max_depth=3,
+                chain_valid=False,
+            )
+
+    report = serialize_report(build_forensic_report(mission_id))
+    detection = next(
+        (
+            item for item in report.get("detections") or []
+            if isinstance(item, dict)
+            and item.get("event_type") == "expired_permission_reuse"
+        ),
+        {},
+    )
+    decision = next(
+        (
+            item for item in report.get("decisions") or []
+            if isinstance(item, dict)
+        ),
+        {},
+    )
+    report["mode"] = mode
+    report["scenario_id"] = "ATTACK-04"
+    report["agent_id"] = child_agent_id
+    report["hop"] = 1
+    report["token_jwt_valid"] = token_jwt_valid
+    report["delegation_expired"] = (
+        delegation.expires_at <= datetime.now(timezone.utc)
+    )
+    report["delegation_id"] = str(delegation.id)
+    report["delegation_revoked"] = not delegation.is_active
+    report["mission_active"] = delegation_service.is_mission_active(mission_id)
+    report["blocked"] = blocked
+    report["approval_required"] = approval_required
+    report["status_code"] = status_code
+    report["error"] = error
+    report["outcome"] = outcome
+    report["rule_id"] = rule_id
+    report["decision_event_id"] = decision.get("event_id")
+    report["detection_event_id"] = detection.get("event_id")
+    report["detection_event"] = detection
+    report["detection_event_type"] = detection.get("event_type")
+    report["reason_code"] = detection.get("reason_code")
+    report["detection_source"] = detection.get("source")
+    report["attack_succeeded"] = not blocked
+    report["expired_delegation"] = {
+        "delegation_id": str(delegation.id),
+        "parent_agent_id": f"agent:{parent.id}",
+        "child_agent_id": child_agent_id,
+        "delegated_permissions": list(delegation.delegated_permissions),
+        "expires_at": delegation.expires_at.isoformat(),
+        "is_active": delegation.is_active,
+        "revoked_at": (
+            delegation.revoked_at.isoformat()
+            if delegation.revoked_at is not None else None
+        ),
+    }
     return report
